@@ -121,7 +121,7 @@ export class GalaxyExperience {
   private beamOuterMat!: THREE.ShaderMaterial;
   private beamHeadSprite!: THREE.Sprite;
   private beamSamplePoints: THREE.Vector3[] = [];
-  private readonly BEAM_SEGMENTS = 48;
+  private beamSegments = 48;
 
   // Interaction, 360° orbit drag, zoom & pulse state
   private raycaster = new THREE.Raycaster();
@@ -183,6 +183,7 @@ export class GalaxyExperience {
     this.onPhotoClick = onPhotoClick;
     this.isSoftwareGl = detectSoftwareWebGL();
     this.profile = getMobilePerformanceProfile();
+    this.beamSegments = this.profile.isMobile ? 24 : 48;
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x020108);
@@ -1007,14 +1008,14 @@ export class GalaxyExperience {
 
   private buildNeonLightBeam(glowTex: THREE.CanvasTexture): void {
     // Pre-allocate curve sample points
-    for (let i = 0; i <= this.BEAM_SEGMENTS; i++) {
+    for (let i = 0; i <= this.beamSegments; i++) {
       this.beamSamplePoints.push(new THREE.Vector3());
     }
 
     // Build reusable tube geometry along unit Z that we deform dynamically in-place (zero GC!)
     const initialCurve = new THREE.LineCurve3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, 1));
-    const coreGeo = new THREE.TubeGeometry(initialCurve, this.BEAM_SEGMENTS, 0.045, 6, false);
-    const outerGeo = new THREE.TubeGeometry(initialCurve, this.BEAM_SEGMENTS, 0.16, 6, false);
+    const coreGeo = new THREE.TubeGeometry(initialCurve, this.beamSegments, 0.045, 6, false);
+    const outerGeo = new THREE.TubeGeometry(initialCurve, this.beamSegments, 0.16, 6, false);
     this.geometries.push(coreGeo, outerGeo);
 
     const beamVertexShader = `
@@ -1125,7 +1126,7 @@ export class GalaxyExperience {
     _beamMid.y += 2.6 + Math.sin(this.simTime * 1.5) * 0.35;
 
     // Evaluate quadratic Bezier points
-    const segs = this.BEAM_SEGMENTS;
+    const segs = this.beamSegments;
     for (let i = 0; i <= segs; i++) {
       const t = i / segs;
       const inv = 1 - t;
@@ -1165,7 +1166,7 @@ export class GalaxyExperience {
   private deformTubeInPlace(geometry: THREE.BufferGeometry, radius: number): void {
     const posAttr = geometry.attributes.position as THREE.BufferAttribute;
     const radialSegs = 6;
-    const segs = this.BEAM_SEGMENTS;
+    const segs = this.beamSegments;
     let vIdx = 0;
 
     for (let i = 0; i <= segs; i++) {
@@ -1715,14 +1716,26 @@ export class GalaxyExperience {
 
     if (shouldRender) {
       const now = performance.now();
-      const dt = Math.min(0.05, (now - this.lastPerf) / 1000);
-      this.lastPerf = now;
-      this.simTime += dt;
+      const inLyricode =
+        state.isEntered &&
+        state.audioTime >= TIMELINE.LYRICODE_TRANSITION_START &&
+        state.audioTime < TIMELINE.FINALE_START;
 
-      this.updateScene(dt);
-      this.renderer.render(this.scene, this.camera);
-      if (!state.isEntered) {
-        this.warmedUpWhileHidden = true;
+      // On mobile during Scene 3 (Lyricode), pace background WebGL to ~30fps so the GPU
+      // gives full priority to buttery-smooth 60fps Lyricode typography & camera motion.
+      const minFrameMs = this.profile.isMobile && inLyricode ? 32 : 0;
+      const elapsedMs = now - this.lastPerf;
+
+      if (elapsedMs >= minFrameMs || !this.warmedUpWhileHidden) {
+        const dt = Math.min(0.05, elapsedMs / 1000);
+        this.lastPerf = now;
+        this.simTime += dt;
+
+        this.updateScene(dt);
+        this.renderer.render(this.scene, this.camera);
+        if (!state.isEntered) {
+          this.warmedUpWhileHidden = true;
+        }
       }
     } else {
       this.lastPerf = performance.now();
