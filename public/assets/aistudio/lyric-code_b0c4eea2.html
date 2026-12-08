@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Lyric Code</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --mono: 'JetBrains Mono', 'Fira Code', ui-monospace, Menlo, Consolas, monospace;
+    --void: #05040c;
+    --ink: #0a0818;
+    --chrome: #0d0a22;
+    --line: rgba(37,216,255,.18);
+    --text: #d6d9ff;
+    --muted: #4b4f86;
+    --cyan: #25d8ff;
+    --magenta: #ff2bd6;
+    --violet: #8a5cff;
+    --c-kw: #3de8ff;      /* const, let, function */
+    --c-ctrl: #ff5ce1;    /* if, while, await, return */
+    --c-str: #ffc26b;
+    --c-fn: #f4ff7a;
+    --c-ty: #5bffc8;
+    --c-num: #b69cff;
+    --c-cmt: #6f7bb8;
+    --c-var: #8fd8ff;
+    --warn: #ffd000;
+    --err: #ff3b6b;
+    --info: #25d8ff;
+    --ok: #39ffa0;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: radial-gradient(80% 60% at 50% 40%, #150f33 0%, var(--void) 70%);
+    color: var(--text);
+    font-family: var(--mono);
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 10px;
+    padding: env(safe-area-inset-top, 0) 0 env(safe-area-inset-bottom, 0);
+  }
+
+  /* ---------- Panggung 9:16 ---------- */
+  .stage {
+    --w: min(100vw, calc((100dvh - 64px) * 9 / 16));
+    --hit: 0;
+    position: relative;
+    width: var(--w);
+    aspect-ratio: 9 / 16;
+    background: linear-gradient(180deg, #120c30 0%, var(--ink) 40%, var(--void) 100%);
+    overflow: hidden;
+    display: flex; flex-direction: column;
+    font-size: 15px;           /* diatur ulang oleh JS mengikuti lebar panggung */
+    cursor: pointer;
+    user-select: none;
+    box-shadow: 0 0 0 1px rgba(37,216,255,.45), 0 0 2.2em rgba(138,92,255,.5), 0 0 6em rgba(255,43,214,.2);
+  }
+  .main {
+    position: relative; flex: 1; min-height: 0; overflow: hidden;
+    background:
+      radial-gradient(70% 30% at 50% 0%, rgba(37,216,255,.16), transparent 70%),
+      radial-gradient(65% 45% at 50% 100%, rgba(255,43,214,.26), rgba(138,92,255,.12) 50%, transparent 75%);
+  }
+  /* lantai grid bergerak ala synthwave */
+  .grid {
+    position: absolute; left: -60%; right: -60%; bottom: 0; height: 62%;
+    transform-origin: 50% 100%; transform: perspective(24em) rotateX(62deg);
+    background-image:
+      linear-gradient(rgba(255,43,214,.9) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(37,216,255,.9) 1px, transparent 1px);
+    background-size: 2.2em 2.2em;
+    animation: gridmove 1.8s linear infinite;
+    opacity: calc(.26 + var(--hit) * .35);
+    -webkit-mask-image: linear-gradient(to top, #000 0%, transparent 85%);
+    mask-image: linear-gradient(to top, #000 0%, transparent 85%);
+    pointer-events: none;
+  }
+  @keyframes gridmove { to { background-position: 0 2.2em, 2.2em 0; } }
+
+  .viewport { position: absolute; inset: 0; overflow: hidden; }
+  .world { position: absolute; left: 0; top: 0; width: max-content; transform-origin: 0 0; padding: 1em 0 2em; will-change: transform; }
+
+  .line { position: relative; display: flex; min-width: 100%; height: 1.6em; line-height: 1.6em; white-space: pre; padding-right: 4em; }
+  .line.active {
+    background: linear-gradient(90deg, rgba(37,216,255,.18), rgba(255,43,214,.06) 60%, transparent);
+    box-shadow: inset .16em 0 0 var(--cyan), 0 0 1.2em rgba(37,216,255, calc(.14 + var(--hit) * .35));
+  }
+  .gutter { flex: none; width: 2.6em; padding-right: 1.1em; text-align: right; color: var(--muted); opacity: 0; }
+  .line.active .gutter { color: #8ff6ff; text-shadow: 0 0 .6em var(--cyan); }
+  .code { display: block; }
+
+  /* teks neon: setiap token bercahaya sesuai warnanya */
+  .t { text-shadow: 0 0 .45em currentColor; }
+  .t { text-shadow: 0 0 .28em color-mix(in srgb, currentColor 75%, transparent), 0 0 .9em color-mix(in srgb, currentColor 40%, transparent); }
+  .t.kw  { color: var(--c-kw); }
+  .t.kc  { color: var(--c-ctrl); }
+  .t.str { color: var(--c-str); }
+  .t.fn  { color: var(--c-fn); }
+  .t.ty  { color: var(--c-ty); }
+  .t.num { color: var(--c-num); }
+  .t.cmt { color: var(--c-cmt); font-style: italic; text-shadow: 0 0 .5em rgba(111,123,184,.5); }
+  .t.var { color: var(--c-var); }
+  .t.p, .t.ws { color: var(--text); text-shadow: 0 0 .4em rgba(214,217,255,.35); }
+  .t.hint {
+    display: inline-block; margin-right: .3em; padding: 0 .4em;
+    background: rgba(37,216,255,.12); color: #8ff6ff; border: 1px solid rgba(37,216,255,.55); border-radius: .35em;
+    box-shadow: 0 0 .6em rgba(37,216,255,.45), inset 0 0 .5em rgba(37,216,255,.2);
+    font-size: .82em; line-height: 1.3; vertical-align: .08em;
+  }
+  /* highlight pink neon di belakang kata yang sedang diketik */
+  .t.word { border-radius: .22em; padding: 0 .14em; margin: 0 -.14em; transition: background-color .15s, box-shadow .15s; }
+  .t.word.w0 { --wc: var(--wc0); } .t.word.w1 { --wc: var(--wc1); }
+  .t.word.w2 { --wc: var(--wc2); } .t.word.w3 { --wc: var(--wc3); }
+  .t.word-on {
+    background-color: var(--wc); color: #1b0a14 !important; text-shadow: none;
+    box-shadow: 0 0 .5em var(--wc), 0 0 1.5em color-mix(in srgb, var(--wc) 65%, transparent);
+  }
+  /* garis bergelombang di string yang ditandai */
+  .t.str[class*="mk-"] { text-decoration-line: underline; text-decoration-style: wavy; text-decoration-thickness: .08em; text-underline-offset: .24em; }
+  .t.str.mk-warn  { text-decoration-color: var(--warn); }
+  .t.str.mk-error { text-decoration-color: var(--err); }
+  .t.str.mk-info  { text-decoration-color: var(--info); }
+  .t.str.mk-ok    { text-decoration-color: var(--ok); }
+
+  .caret { display: inline-block; width: .12em; height: 1.15em; margin-left: .02em; vertical-align: -.2em; background: #fff; box-shadow: 0 0 .4em #fff, 0 0 .9em var(--cyan), 0 0 1.6em var(--cyan); animation: blink 1s steps(1) infinite; }
+  .caret.typing { animation: none; }
+  @keyframes blink { 50% { opacity: 0; } }
+
+  .badge {
+    display: inline-block; margin-left: 1.5em; padding: .08em .85em; border: 1px solid; border-radius: 2em;
+    font-size: .6em; line-height: 1.7; vertical-align: .12em; text-shadow: 0 0 .5em currentColor;
+    box-shadow: 0 0 .8em currentColor, inset 0 0 .6em color-mix(in srgb, currentColor 35%, transparent);
+    opacity: 0; transform: translateX(-.5em); transition: opacity .35s, transform .35s;
+  }
+  .badge::before { content: ""; display: inline-block; width: .5em; height: .5em; margin-right: .6em; border-radius: 50%; background: currentColor; box-shadow: 0 0 .6em currentColor; }
+  .badge.on { opacity: 1; transform: none; }
+  .k-warn  { color: var(--warn); background: rgba(255,208,0,.1); }
+  .k-error { color: var(--err);  background: rgba(255,59,107,.1); }
+  .k-info  { color: var(--info); background: rgba(37,216,255,.1); }
+  .k-ok    { color: var(--ok);   background: rgba(57,255,160,.1); }
+
+  .vignette { position: absolute; inset: 0; pointer-events: none; background: radial-gradient(ellipse at 50% 45%, transparent 50%, rgba(5,2,20,.7) 100%); }
+  .scan { position: absolute; inset: 0; pointer-events: none; mix-blend-mode: overlay; background: repeating-linear-gradient(to bottom, rgba(255,255,255,.07) 0 1px, transparent 1px 3px); }
+  .fade { position: absolute; inset: 0; pointer-events: none; background: #000; opacity: 0; }
+
+  /* ---------- Tombol mulai ---------- */
+  .intro { position: absolute; inset: 0; display: grid; place-items: center; background: rgba(5,4,12,.6); transition: opacity .3s; }
+  .intro.gone { opacity: 0; pointer-events: none; }
+  .intro button {
+    width: 4.2em; height: 4.2em; border-radius: 50%; cursor: pointer;
+    background: rgba(37,216,255,.1); color: #8ff6ff; border: .08em solid var(--cyan);
+    box-shadow: 0 0 .8em var(--cyan), 0 0 2.4em rgba(37,216,255,.55), inset 0 0 1em rgba(37,216,255,.35);
+    display: grid; place-items: center;
+  }
+  .intro svg { width: 1.6em; height: 1.6em; margin-left: .15em; filter: drop-shadow(0 0 .3em var(--cyan)); }
+
+  /* ---------- Kontrol di bawah panggung ---------- */
+  .bar { width: var(--w, 360px); display: flex; align-items: center; gap: 12px; padding: 0 12px; height: 44px; font-size: 12px; color: #7b80c4; }
+  .bar button { all: unset; cursor: pointer; width: 32px; height: 32px; display: grid; place-items: center; border-radius: 50%; color: #8ff6ff; }
+  .bar button:hover { background: rgba(37,216,255,.12); box-shadow: 0 0 .8em rgba(37,216,255,.4); }
+  .bar button:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+  .bar svg { width: 16px; height: 16px; }
+  .bar input[type=range] { flex: 1; accent-color: var(--cyan); min-width: 0; }
+  .bar .time { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .note { position: absolute; left: 50%; bottom: 2px; transform: translateX(-50%); font-size: 11px; color: var(--warn); white-space: nowrap; }
+
+  @media (prefers-reduced-motion: reduce) {
+    .badge { transition: none; }
+    .intro { transition: none; }
+    .grid { animation: none; }
+  }
+</style>
+</head>
+<body>
+
+<div class="stage" id="stage" aria-label="Video lirik gaya editor kode">
+  <div class="main">
+    <div class="grid"></div>
+    <div class="viewport" id="viewport"><div class="world" id="world"></div></div>
+    <div class="vignette"></div>
+    <div class="scan"></div>
+  </div>
+  <div class="fade" id="fade"></div>
+  <div class="intro" id="intro"><button aria-label="Putar"><svg viewBox="0 0 16 16"><path d="M3 1.5v13l11-6.5z" fill="currentColor"/></svg></button></div>
+</div>
+
+<div class="bar">
+  <button id="btn" aria-label="Putar / jeda"></button>
+  <input type="range" id="seek" min="0" max="60" step="0.01" value="0" aria-label="Posisi">
+  <span class="time" id="time">0:00 / 0:00</span>
+</div>
+<div class="note" id="note" hidden></div>
+
+<script>
+/* =====================================================================
+   CARA EDIT (di Antigravity)
+   1. Taruh file audio di folder yang sama dengan file ini, lalu samakan
+      nama filenya di CONFIG.audio. Tanpa audio, video tetap jalan
+      memakai timer (tanpa suara).
+   2. Ganti "...." di LINES dengan teks Anda sendiri.
+   3. Tiap baris:
+        t      detik mulai mengetik
+        end    detik selesai mengetik (boleh dihapus, dihitung otomatis)
+        code   satu baris kode. Spasi di depan = indentasi.
+               {{teks}} jadi pill hint kecil seperti di IDE.
+        mark   'warn' | 'error' | 'info' | 'ok'  -> string di baris itu
+               diberi garis bergelombang. Cukup untuk ~1 dari 3 baris.
+        badge  { text, kind } pill diagnostik di ujung baris, muncul setelah
+               baris selesai diketik.
+   4. Tambah atau hapus baris sesuka Anda. Urutan otomatis mengikuti t.
+   5. Jaga satu baris di bawah ~60 karakter, dan 12-18 karakter/detik
+      terasa natural untuk kecepatan ketik.
+   Pintasan: Spasi = putar/jeda, panah kiri/kanan = mundur/maju 2 detik,
+   R = ulang. Tambahkan ?t=20 di URL untuk langsung loncat ke detik 20.
+   ===================================================================== */
+
+const CONFIG = {
+  audio: "Surat_Cinta_Untuk_Starla.mp3", // taruh di folder yang sama
+  fontSize: 30,                          // relatif terhadap lebar 720px
+  outroSeconds: 5,                       // lama zoom-out di akhir
+  duration: 180,                         // detik. 180 = 3 menit. null = ikut panjang audio
+  wordColors: ['#ff2bd6', '#ff9bea'],    // warna highlight pink, bergantian tiap kata (1-4 warna)
+  wordHighlight: 'follow',               // 'follow' = pink mengikuti kata yang diketik; 'stay' = kata tetap pink
+  zoom: 0.95,                            // zoom dasar kamera
+  typingKick: 0.03,                      // hentakan zoom tiap huruf (0 = mati)
+  tilt: { z: 7, y: 14, x: 6 },           // derajat miring: putar (z), kiri-kanan 3D (y), atas-bawah 3D (x)
+  perspective: 800                       // makin kecil = efek 3D makin dramatis (700-1600)
+};
+
+const LINES = [
+  { t: 2.0, end: 4.0, code: '// ....' },
+  { t: 6.6, end: 9.0, code: 'import { heart } from "....";' },
+  { t: 11.2, end: 14.8, code: 'const i: Soul = await open({{to:}} "....");', mark: 'warn', badge: { text: '....', kind: 'warn' } },
+  { t: 15.8, end: 19.2, code: 'const log: Memory[] = await load("....");', mark: 'info', badge: { text: '....', kind: 'info' } },
+  { t: 20.4, end: 23.6, code: 'if (you.left) throw new Error("....");', mark: 'error', badge: { text: '....', kind: 'error' } },
+  { t: 25.0, end: 27.0, code: 'let promise = "....";' },
+  { t: 29.6, end: 31.6, code: 'while (heart.beating) {' },
+  { t: 34.2, end: 36.3, code: '  guard({{who:}} "....");', mark: 'ok', badge: { text: '....', kind: 'ok' } },
+  { t: 38.8, end: 40.8, code: '}' },
+  { t: 43.4, end: 45.7, code: 'await pray({{for:}} "....");', mark: 'warn', badge: { text: '....', kind: 'warn' } },
+  { t: 48.0, end: 50.8, code: 'const future = [you, me, "...."];' },
+  { t: 52.6, end: 55.3, code: 'return comeBack({{to:}} "....");', mark: 'error', badge: { text: '....', kind: 'error' } },
+  { t: 57.2, end: 59.2, code: '// ....' },
+  { t: 61.8, end: 64.2, code: 'import { heart } from "....";' },
+  { t: 66.4, end: 70.0, code: 'const i: Soul = await open({{to:}} "....");', mark: 'warn', badge: { text: '....', kind: 'warn' } },
+  { t: 71.0, end: 74.4, code: 'const log: Memory[] = await load("....");', mark: 'info', badge: { text: '....', kind: 'info' } },
+  { t: 75.6, end: 78.8, code: 'if (you.left) throw new Error("....");', mark: 'error', badge: { text: '....', kind: 'error' } },
+  { t: 80.2, end: 82.2, code: 'let promise = "....";' },
+  { t: 84.8, end: 86.8, code: 'while (heart.beating) {' },
+  { t: 89.4, end: 91.5, code: '  guard({{who:}} "....");', mark: 'ok', badge: { text: '....', kind: 'ok' } },
+  { t: 94.0, end: 96.0, code: '}' },
+  { t: 98.6, end: 100.9, code: 'await pray({{for:}} "....");', mark: 'warn', badge: { text: '....', kind: 'warn' } },
+  { t: 103.2, end: 105.9, code: 'const future = [you, me, "...."];' },
+  { t: 107.8, end: 110.5, code: 'return comeBack({{to:}} "....");', mark: 'error', badge: { text: '....', kind: 'error' } },
+  { t: 112.4, end: 114.4, code: '// ....' },
+  { t: 117.0, end: 119.4, code: 'import { heart } from "....";' },
+  { t: 121.6, end: 125.2, code: 'const i: Soul = await open({{to:}} "....");', mark: 'warn', badge: { text: '....', kind: 'warn' } },
+  { t: 126.2, end: 129.6, code: 'const log: Memory[] = await load("....");', mark: 'info', badge: { text: '....', kind: 'info' } },
+  { t: 130.8, end: 134.0, code: 'if (you.left) throw new Error("....");', mark: 'error', badge: { text: '....', kind: 'error' } },
+  { t: 135.4, end: 137.4, code: 'let promise = "....";' },
+  { t: 140.0, end: 142.0, code: 'while (heart.beating) {' },
+  { t: 144.6, end: 146.7, code: '  guard({{who:}} "....");', mark: 'ok', badge: { text: '....', kind: 'ok' } },
+  { t: 149.2, end: 151.2, code: '}' },
+  { t: 153.8, end: 156.1, code: 'await pray({{for:}} "....");', mark: 'warn', badge: { text: '....', kind: 'warn' } },
+  { t: 158.4, end: 161.1, code: 'const future = [you, me, "...."];' },
+  { t: 163.0, end: 165.7, code: 'return comeBack({{to:}} "....");', mark: 'error', badge: { text: '....', kind: 'error' } },
+  { t: 167.6, end: 169.6, code: '// ....' }
+];
+
+/* ===================== MESIN (tidak perlu diubah) ===================== */
+(() => {
+  const $ = s => document.querySelector(s);
+  const clamp = (v, a = 0, b = 1) => Math.min(b, Math.max(a, v));
+  const smooth = x => { x = clamp(x); return x * x * (3 - 2 * x); };
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const RM = matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+  const stage = $('#stage'), viewport = $('#viewport'), world = $('#world');
+  const fade = $('#fade'), intro = $('#intro');
+  const btn = $('#btn'), seek = $('#seek'), timeEl = $('#time'), noteEl = $('#note');
+  document.title = 'Lyric Code';
+
+  const ICON_PLAY = '<svg viewBox="0 0 16 16"><path d="M3 1.5v13l11-6.5z" fill="currentColor"/></svg>';
+  const ICON_PAUSE = '<svg viewBox="0 0 16 16"><path d="M3 1.5h3.4v13H3zM9.6 1.5H13v13H9.6z" fill="currentColor"/></svg>';
+
+  /* ---------- Tokenizer sintaks ---------- */
+  const KW = new Set(['const','let','var','function','new','class','true','false','null','undefined','this','of','in','type','interface','async','finally']);
+  const CTRL = new Set(['if','else','while','for','return','throw','try','catch','await','import','from','export','break','continue','yield']);
+  function tokenize(src) {
+    const re = /\{\{(.*?)\}\}|\/\/.*$|"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`|\d+(?:\.\d+)?|[A-Za-z_$][\w$]*|\s+|[\s\S]/g;
+    const tokens = []; let pos = 0, m;
+    while ((m = re.exec(src))) {
+      const s = m[0];
+      if (m[1] !== undefined) { tokens.push({ type: 'hint', text: m[1], start: pos, hint: true }); continue; }
+      let type = 'p';
+      if (s.startsWith('//')) type = 'cmt';
+      else if (/^["'`]/.test(s)) type = 'str';
+      else if (/^\d/.test(s)) type = 'num';
+      else if (/^[A-Za-z_$]/.test(s)) {
+        if (CTRL.has(s)) type = 'kc';
+        else if (KW.has(s)) type = 'kw';
+        else if (/^[A-Z]/.test(s)) type = 'ty';
+        else if (/^\s*\(/.test(src.slice(re.lastIndex))) type = 'fn';
+        else type = 'var';
+      } else if (/^\s+$/.test(s)) type = 'ws';
+      tokens.push({ type, text: s, start: pos });
+      pos += s.length;
+    }
+    // tandai mana yang "kata" (untuk highlight); komentar dipecah per kata
+    const out = []; let wi = 0;
+    for (const t of tokens) {
+      if (t.hint) { out.push(t); continue; }
+      if (t.type === 'cmt') {
+        let off = t.start;
+        for (const seg of t.text.split(/(\s+)/)) {
+          if (!seg) continue;
+          const isW = !/^\s+$/.test(seg);
+          out.push({ type: 'cmt', text: seg, start: off, word: isW, wi: isW ? wi++ : -1 });
+          off += seg.length;
+        }
+      } else {
+        const isW = ['kw', 'kc', 'str', 'fn', 'ty', 'num', 'var'].includes(t.type);
+        out.push({ ...t, word: isW, wi: isW ? wi++ : -1 });
+      }
+    }
+    return { tokens: out, len: pos };
+  }
+
+  /* ---------- Siapkan baris ---------- */
+  const lines = LINES.map(l => ({ ...l })).sort((a, b) => a.t - b.t);
+  lines.forEach(l => {
+    const tk = tokenize(l.code || '');
+    l.tokens = tk.tokens; l.len = tk.len;
+    if (l.end == null || l.end <= l.t) l.end = l.t + Math.max(0.6, l.len / 15);
+  });
+  const lastEnd = lines.length ? Math.max(...lines.map(l => l.end)) : 0;
+
+  const caret = document.createElement('span'); caret.className = 'caret';
+  lines.forEach((l, i) => {
+    const el = document.createElement('div'); el.className = 'line';
+    const gut = document.createElement('span'); gut.className = 'gutter'; gut.textContent = i + 1;
+    const code = document.createElement('span'); code.className = 'code';
+    l.toks = l.tokens.map(t => {
+      const s = document.createElement('span');
+      s.className = 't ' + t.type + (t.type === 'str' && l.mark ? ' mk-' + l.mark : '') + (t.word ? ' word w' + (t.wi % CONFIG.wordColors.length) : '');
+      if (t.hint) { s.textContent = t.text; s.style.display = 'none'; }
+      code.appendChild(s); return s;
+    });
+    if (l.badge) {
+      const b = document.createElement('span');
+      b.className = 'badge k-' + (l.badge.kind || 'warn'); b.textContent = l.badge.text;
+      code.appendChild(b); l.badgeEl = b;
+    }
+    el.append(gut, code); world.appendChild(el);
+    l.el = el; l.codeEl = code; l.gut = gut;
+  });
+
+  /* ---------- Audio & jam ---------- */
+  const audio = new Audio();
+  let audioState = CONFIG.audio ? 'loading' : 'none';
+  if (CONFIG.audio) { audio.preload = 'auto'; audio.src = CONFIG.audio; }
+  audio.addEventListener('loadedmetadata', () => { audioState = 'ready'; syncSeekMax(); });
+  audio.addEventListener('error', () => { audioState = 'none'; });
+  audio.addEventListener('ended', () => finish());
+
+  let time = 0, clock = 0, playing = false, useAudio = false, dragging = false;
+  const getDur = () => {
+    if (CONFIG.duration) return CONFIG.duration;
+    if (audioState === 'ready' && isFinite(audio.duration)) return audio.duration;
+    return lastEnd + CONFIG.outroSeconds;
+  };
+  const fmt = s => { s = Math.max(0, Math.floor(s)); return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0'); };
+  function syncSeekMax() { seek.max = getDur(); }
+  function showNote(msg) { noteEl.textContent = msg; noteEl.hidden = false; setTimeout(() => noteEl.hidden = true, 6000); }
+
+  function setTime(t) {
+    time = clamp(t, 0, getDur());
+    clock = time;
+    if (audioState === 'ready') { try { audio.currentTime = time; } catch (e) {} }
+  }
+  async function play() {
+    if (time >= getDur() - 0.05) setTime(0);
+    useAudio = false;
+    if (CONFIG.audio && audioState !== 'none') {
+      try { audio.currentTime = time; await audio.play(); useAudio = true; }
+      catch (e) { audioState = 'none'; showNote('Audio "' + CONFIG.audio + '" tidak ditemukan, jalan tanpa suara.'); }
+    } else if (CONFIG.audio) {
+      showNote('Audio "' + CONFIG.audio + '" tidak ditemukan, jalan tanpa suara.');
+    }
+    clock = time; playing = true; intro.classList.add('gone'); btn.innerHTML = ICON_PAUSE;
+  }
+  function pause() { playing = false; audio.pause(); useAudio = false; btn.innerHTML = ICON_PLAY; }
+  function finish() { playing = false; audio.pause(); useAudio = false; time = getDur(); btn.innerHTML = ICON_PLAY; }
+  const toggle = () => playing ? pause() : play();
+
+  btn.innerHTML = ICON_PLAY;
+  btn.addEventListener('click', e => { e.stopPropagation(); toggle(); });
+  stage.addEventListener('click', toggle);
+  seek.addEventListener('input', () => { dragging = true; setTime(+seek.value); });
+  seek.addEventListener('change', () => { dragging = false; });
+  addEventListener('keydown', e => {
+    if (e.code === 'Space') { e.preventDefault(); toggle(); }
+    else if (e.code === 'ArrowRight') setTime(time + 2);
+    else if (e.code === 'ArrowLeft') setTime(time - 2);
+    else if (e.key === 'r' || e.key === 'R') { setTime(0); play(); }
+  });
+
+  /* ---------- Ukuran mengikuti panggung ---------- */
+  CONFIG.wordColors.forEach((c, i) => stage.style.setProperty('--wc' + i, c));
+  function resize() {
+    const u = stage.clientWidth / 720;
+    stage.style.fontSize = (CONFIG.fontSize * u) + 'px';
+    viewport.style.perspective = (CONFIG.perspective * u) + 'px';
+    syncSeekMax();
+  }
+  new ResizeObserver(resize).observe(stage); resize();
+
+  /* ---------- Render satu frame ---------- */
+  const cam = { cx: 0, cy: 0, fx: 0, fy: 0, init: false };
+  let lastHit = 0;
+
+  function render(dt) {
+    const dur = getDur();
+    let active = 0;
+    lines.forEach((l, i) => {
+      const started = time >= l.t;
+      if (started) active = i;
+      const p = started ? clamp((time - l.t) / (l.end - l.t)) : 0;
+      const typed = started ? Math.round(p * l.len) : 0;
+      if (l._typed !== typed || l._st !== started) {
+        l._typed = typed; l._st = started;
+        l.toks.forEach((s, k) => {
+          const t = l.tokens[k];
+          if (t.hint) s.style.display = (started && typed >= t.start) ? '' : 'none';
+          else s.textContent = t.text.slice(0, clamp(typed - t.start, 0, t.text.length));
+        });
+        l.gut.style.opacity = started ? 1 : 0;
+        l.el.classList.toggle('started', started);
+      }
+      if (l.badgeEl) l.badgeEl.classList.toggle('on', started && time >= l.end + 0.12);
+    });
+    if (!lines.length) return;
+
+    const L = lines[active];
+    lines.forEach((l, i) => {
+      let idx = -1;
+      for (let k = l.tokens.length - 1; k >= 0; k--) {
+        const t = l.tokens[k];
+        if (t.word && (l._typed || 0) > t.start) { idx = k; break; }
+      }
+      const stay = CONFIG.wordHighlight === 'stay';
+      if (!stay && (i !== active || time > l.end + 0.5)) idx = -1;
+      const key = (stay ? 'a' : 's') + idx;
+      if (l._hlKey !== key) {
+        l._hlKey = key;
+        l.toks.forEach((el, k) => {
+          if (l.tokens[k].word) el.classList.toggle('word-on', stay ? (idx >= 0 && k <= idx) : k === idx);
+        });
+      }
+    });
+    lines.forEach((l, i) => l.el.classList.toggle('active', i === active));
+    if (caret.parentNode !== L.codeEl) L.codeEl.insertBefore(caret, L.badgeEl || null);
+    caret.classList.toggle('typing', playing && time >= L.t && time < L.end);
+
+    /* kamera */
+    const vw = viewport.clientWidth, vh = viewport.clientHeight;
+    const cx = caret.offsetLeft, cy = L.el.offsetTop + L.el.offsetHeight / 2;
+    let punch = 0, kick = 0;
+    if (!RM && time >= L.t) {
+      punch = 0.14 * Math.exp(-(time - L.t) * 4);              // hentakan saat baris baru mulai
+      if (time < L.end) {                                       // hentakan kecil tiap huruf
+        const x = ((time - L.t) / (L.end - L.t)) * L.len;
+        kick = CONFIG.typingKick * Math.pow(1 - (x - Math.floor(x)), 2);
+      }
+    }
+    const hit = clamp(punch * 7 + kick * 12, 0, 1);
+    if (Math.abs(hit - lastHit) > 0.02) { stage.style.setProperty('--hit', hit.toFixed(2)); lastHit = hit; }
+    const s0 = (RM ? CONFIG.zoom : CONFIG.zoom + 0.04 * Math.sin(time * 0.2)) + punch + kick;
+    const tfx = Math.min(0.62 * vw, 0.06 * vw + cx * s0);
+    const tfy = Math.min(0.40 * vh, 0.28 * vh + cy * s0);
+    if (!cam.init) { Object.assign(cam, { cx, cy, fx: tfx, fy: tfy, init: true }); }
+    const k = 1 - Math.exp(-dt * 5);
+    cam.cx = lerp(cam.cx, cx, k); cam.cy = lerp(cam.cy, cy, k);
+    cam.fx = lerp(cam.fx, tfx, k); cam.fy = lerp(cam.fy, tfy, k);
+
+    const lastEl = lines[lines.length - 1].el;
+    const worldW = world.offsetWidth, worldH = lastEl.offsetTop + lastEl.offsetHeight + 24;
+    const sFit = Math.min(vw * 0.95 / worldW, vh * 0.90 / worldH, 1);
+    const outroStart = dur - CONFIG.outroSeconds;
+    const o = smooth((time - outroStart) / 1.4);
+
+    const sc = lerp(s0, sFit, o);
+    const px = lerp(cam.cx, worldW / 2, o), py = lerp(cam.cy, 0, o);
+    const fx = lerp(cam.fx, vw / 2, o), fy = lerp(cam.fy, (vh - worldH * sFit) / 2, o);
+    const sway = RM ? 0 : (1 - o);
+    // miring bergantian kiri/kanan tiap baris baru, ditambah ayunan pelan dan anggukan saat baris mulai
+    cam.dir = lerp(cam.dir || 0, active % 2 ? 1 : -1, 1 - Math.exp(-dt * 3));
+    const T = CONFIG.tilt;
+    const rz = (T.z * Math.sin(time * 0.4 + 0.6) + T.z * 0.9 * cam.dir) * sway;
+    const ry = (-T.y * Math.sin(time * 0.3) - T.y * 0.9 * cam.dir) * sway;
+    const rx = (T.x * Math.sin(time * 0.37 + 1) + 30 * punch * T.x / 6) * sway;
+    world.style.transform = 'translate(' + fx + 'px,' + fy + 'px) rotateX(' + rx + 'deg) rotateY(' + ry + 'deg) rotateZ(' + rz + 'deg) scale(' + sc + ') translate(' + (-px) + 'px,' + (-py) + 'px)';
+
+    /* fade masuk saat mulai diputar */
+    fade.style.opacity = (playing && time < 0.6) ? 1 - time / 0.6 : 0;
+
+    /* UI */
+    if (!dragging) seek.value = time;
+    const ts = fmt(time) + ' / ' + fmt(dur);
+    if (timeEl.textContent !== ts) timeEl.textContent = ts;
+  }
+
+  /* ---------- Loop ---------- */
+  const q = new URLSearchParams(location.search).get('t');
+  if (q && !isNaN(+q)) { time = clock = +q; }
+  let last = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.05, (now - last) / 1000); last = now;
+    if (playing) {
+      if (useAudio) time = audio.currentTime;
+      else { clock += dt; time = clock; }
+      if (time >= getDur()) finish();
+    }
+    render(dt);
+    requestAnimationFrame(frame);
+  }
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,232 @@
+import * as THREE from 'three';
+
+let cachedSoftwareGl: boolean | null = null;
+let cachedMobileProfile: MobilePerformanceProfile | null = null;
+
+export interface MobilePerformanceProfile {
+  isMobile: boolean;
+  isLowEnd: boolean;
+  maxPixelRatio: number;
+  antialias: boolean;
+  maxPhotoTextureSize: number;
+}
+
+/**
+ * Detects mobile / touch / constrained-hardware devices so Three.js engines
+ * automatically tune pixelRatio, geometry density, texture resolution, and
+ * shader complexity for smooth 60fps playback without lag or overheating.
+ */
+export function getMobilePerformanceProfile(): MobilePerformanceProfile {
+  if (cachedMobileProfile !== null) return cachedMobileProfile;
+
+  const isCoarsePointer =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(pointer: coarse)').matches;
+  const isTouchDevice =
+    typeof navigator !== 'undefined' && (navigator.maxTouchPoints > 0 || 'ontouchstart' in window);
+  const isMobileUA =
+    typeof navigator !== 'undefined' &&
+    /Android|iPhone|iPad|iPod|Mobile|webOS|BlackBerry|IEMobile|Opera Mini/i.test(navigator.userAgent);
+  const smallViewport = typeof window !== 'undefined' && Math.min(window.innerWidth, window.innerHeight) < 768;
+
+  const isMobile = isMobileUA || (isCoarsePointer && isTouchDevice) || smallViewport;
+  const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4;
+  const mem = typeof navigator !== 'undefined' ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory || 4 : 4;
+  const isLowEnd = isMobile && (cores <= 4 || mem <= 4);
+
+  const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+  const maxPixelRatio = isLowEnd
+    ? Math.min(dpr, 1.15)
+    : isMobile
+      ? Math.min(dpr, 1.35)
+      : Math.min(dpr, 2.0);
+
+  cachedMobileProfile = {
+    isMobile,
+    isLowEnd,
+    maxPixelRatio,
+    // On high-DPR mobile screens, disabling MSAA avoids expensive tile-GPU resolve passes while remaining crisp
+    antialias: !isMobile,
+    maxPhotoTextureSize: isLowEnd ? 384 : isMobile ? 512 : 1024,
+  };
+  return cachedMobileProfile;
+}
+
+/**
+ * Detects software WebGL renderers (SwiftShader, llvmpipe, etc.) from the GPU renderer string.
+ * Used strictly for rendering cost (pixelRatio, antialias, pacing), never scene content or logic.
+ */
+export function detectSoftwareWebGL(): boolean {
+  if (cachedSoftwareGl !== null) return cachedSoftwareGl;
+  try {
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2') || canvas.getContext('webgl');
+    if (!gl) {
+      cachedSoftwareGl = true;
+      return true;
+    }
+    const ext = gl.getExtension('WEBGL_debug_renderer_info');
+    const param = ext ? ext.UNMASKED_RENDERER_WEBGL : gl.RENDERER;
+    const gpu = String(gl.getParameter(param) || '');
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    cachedSoftwareGl = /SwiftShader|llvmpipe|softpipe|Software|Basic Render/i.test(gpu);
+    return cachedSoftwareGl;
+  } catch {
+    cachedSoftwareGl = false;
+    return false;
+  }
+}
+
+/**
+ * Schedules the next frame after software-WebGL commands finish to avoid main-thread starvation.
+ */
+export function scheduleAfterDraw(
+  renderer: THREE.WebGLRenderer,
+  cb: () => void,
+  setTimer: (id: number) => void,
+): void {
+  const gl = renderer.getContext();
+  if (gl instanceof WebGL2RenderingContext) {
+    const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+    gl.flush();
+    const poll = () => {
+      const state = sync ? gl.getSyncParameter(sync, gl.SYNC_STATUS) : gl.SIGNALED;
+      if (state === gl.UNSIGNALED) {
+        setTimer(window.setTimeout(poll, 5));
+      } else {
+        if (sync) gl.deleteSync(sync);
+        setTimer(window.setTimeout(cb, 80));
+      }
+    };
+    setTimer(window.setTimeout(poll, 5));
+  } else {
+    setTimer(window.setTimeout(cb, 80));
+  }
+}
+
+/**
+ * Generates a smooth radial soft bokeh / starlight glow CanvasTexture.
+ */
+export function createSoftGlowTexture(size = 128): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const half = size / 2;
+  const grad = ctx.createRadialGradient(half, half, 0, half, half, half);
+  grad.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
+  grad.addColorStop(0.22, 'rgba(255, 240, 250, 0.82)');
+  grad.addColorStop(0.52, 'rgba(220, 180, 255, 0.25)');
+  grad.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Pre-bakes a rich, organic multi-layered cosmic nebula cloud onto a lightweight CanvasTexture.
+ * Eliminates expensive per-pixel multi-octave FBM noise fragment shaders on mobile GPUs
+ * while producing velvety, banding-free purple/blue/pink space nebulae.
+ */
+export function createNebulaCloudTexture(
+  colorA: string,
+  colorB: string,
+  seed: number,
+  size = 256,
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  let s = Math.floor(seed * 9973) + 17;
+  const rand = () => {
+    s = (s * 1664525 + 1013904223) % 4294967296;
+    return s / 4294967296;
+  };
+
+  ctx.clearRect(0, 0, size, size);
+  ctx.globalCompositeOperation = 'lighter';
+
+  // Layer 14 soft overlapping organic cloud puffs inside a radial envelope
+  for (let i = 0; i < 14; i++) {
+    const angle = rand() * Math.PI * 2;
+    const dist = Math.pow(rand(), 0.75) * size * 0.26;
+    const cx = size * 0.5 + Math.cos(angle) * dist;
+    const cy = size * 0.5 + Math.sin(angle) * dist;
+    const r = size * (0.18 + rand() * 0.26);
+
+    const grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, r);
+    const col = i % 2 === 0 ? colorA : colorB;
+    grad.addColorStop(0.0, col);
+    grad.addColorStop(0.45, col + '66');
+    grad.addColorStop(1.0, col + '00');
+    ctx.globalAlpha = 0.22 + rand() * 0.2;
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Smooth circular edge vignette mask so quads never show hard borders
+  ctx.globalCompositeOperation = 'destination-in';
+  ctx.globalAlpha = 1;
+  const mask = ctx.createRadialGradient(size * 0.5, size * 0.5, size * 0.08, size * 0.5, size * 0.5, size * 0.49);
+  mask.addColorStop(0.0, 'rgba(255,255,255,1)');
+  mask.addColorStop(0.65, 'rgba(255,255,255,0.65)');
+  mask.addColorStop(1.0, 'rgba(255,255,255,0)');
+  ctx.fillStyle = mask;
+  ctx.fillRect(0, 0, size, size);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Downscales large couple JPEGs before uploading to WebGL on mobile devices.
+ * Cuts GPU VRAM usage by 4x-8x and prevents frame drops during photo loading,
+ * while keeping full original image resolution in the holographic photo modal.
+ */
+export function createResizedPhotoTexture(
+  img: HTMLImageElement,
+  maxDim: number,
+  anisotropy: number,
+): THREE.Texture {
+  const natW = img.naturalWidth || img.width;
+  const natH = img.naturalHeight || img.height;
+
+  if (natW <= maxDim && natH <= maxDim) {
+    const tex = new THREE.Texture(img);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = anisotropy;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  const scale = maxDim / Math.max(natW, natH);
+  const targetW = Math.max(2, Math.round(natW * scale));
+  const targetH = Math.max(2, Math.round(natH * scale));
+  const canvas = document.createElement('canvas');
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const ctx = canvas.getContext('2d')!;
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(img, 0, 0, targetW, targetH);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = anisotropy;
+  tex.minFilter = THREE.LinearMipmapLinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.needsUpdate = true;
+  return tex;
+}

@@ -1,0 +1,380 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { CinemaAudioBar } from './components/CinemaAudioBar';
+import { FlowerOpening } from './components/FlowerOpening';
+import { GalaxyCanvas } from './components/GalaxyCanvas';
+import { LyricodeStage } from './components/LyricodeStage';
+import { PhotoHoloModal } from './components/PhotoHoloModal';
+import { AUDIO_SRC, TIMELINE } from './data/assets';
+import { GalaxyExperience } from './three/GalaxyExperience';
+
+export default function App() {
+  // Single global audio source & timeline
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const galaxyEngineRef = useRef<GalaxyExperience | null>(null);
+
+  // Live mutable timeline ref read at 60fps by Three.js & Lyricode without React re-render overhead
+  const liveTimeRef = useRef(0);
+  const liveDurationRef = useRef(0);
+  const livePlayingRef = useRef(false);
+  const usingFallbackClockRef = useRef(false);
+  const portalRequestedRef = useRef(false);
+  const enteredRef = useRef(false);
+  const transitionPulseFiredRef = useRef(false);
+  const modalOpenRef = useRef(false);
+
+  // Minimal React UI state for scene visibility, photo modal & audio dock
+  const [hasEntered, setHasEntered] = useState(false);
+  const [showFlowers, setShowFlowers] = useState(true);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [isMuted, setIsMuted] = useState(false);
+  const [uiTime, setUiTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [selectedPhotoIndex, setSelectedPhotoIndex] = useState<number | null>(null);
+  const [neonPulseBoost, setNeonPulseBoost] = useState(false);
+
+  modalOpenRef.current = selectedPhotoIndex !== null;
+
+  // Sync single master timeline from audio.currentTime (fallback clock ONLY if browser blocks or audio errors)
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+
+    const handleLoadedMetadata = () => {
+      if (isFinite(audio.duration) && audio.duration > 0) {
+        liveDurationRef.current = audio.duration;
+        setDuration(audio.duration);
+      }
+    };
+
+    const handleEnded = () => {
+      livePlayingRef.current = false;
+      setIsPlaying(false);
+    };
+
+    const handleError = () => {
+      usingFallbackClockRef.current = true;
+    };
+
+    audio.addEventListener('loadedmetadata', handleLoadedMetadata);
+    audio.addEventListener('ended', handleEnded);
+    audio.addEventListener('error', handleError);
+
+    if (audio.readyState >= 1 && isFinite(audio.duration) && audio.duration > 0) {
+      handleLoadedMetadata();
+    }
+
+    let rafId = 0;
+    let lastPerf = performance.now();
+    let lastUiSync = 0;
+
+    const syncLoop = (now: number) => {
+      const dt = Math.min(0.05, (now - lastPerf) / 1000);
+      lastPerf = now;
+
+      if (livePlayingRef.current) {
+        if (!usingFallbackClockRef.current && audio && !audio.paused) {
+          liveTimeRef.current = audio.currentTime;
+        } else if (usingFallbackClockRef.current) {
+          const maxDur = liveDurationRef.current > 0 ? liveDurationRef.current : 273.37;
+          liveTimeRef.current = Math.min(maxDur, liveTimeRef.current + dt);
+          if (liveTimeRef.current >= maxDur) {
+            livePlayingRef.current = false;
+            setIsPlaying(false);
+          }
+        }
+      }
+
+      // Fire a luminous gravitational flare right as 01:48 transition arrives
+      if (
+        liveTimeRef.current >= TIMELINE.LYRICODE_START &&
+        liveTimeRef.current < TIMELINE.LYRICODE_START + 0.6 &&
+        !transitionPulseFiredRef.current
+      ) {
+        transitionPulseFiredRef.current = true;
+        galaxyEngineRef.current?.triggerGravitationalPulse();
+      } else if (liveTimeRef.current < TIMELINE.LYRICODE_TRANSITION_START - 2) {
+        transitionPulseFiredRef.current = false;
+      }
+
+      if (now - lastUiSync > 150) {
+        lastUiSync = now;
+        setUiTime(liveTimeRef.current);
+      }
+
+      rafId = requestAnimationFrame(syncLoop);
+    };
+
+    rafId = requestAnimationFrame(syncLoop);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      audio.removeEventListener('loadedmetadata', handleLoadedMetadata);
+      audio.removeEventListener('ended', handleEnded);
+      audio.removeEventListener('error', handleError);
+    };
+  }, []);
+
+  const startPlayback = useCallback(async () => {
+    const audio = audioRef.current;
+    livePlayingRef.current = true;
+    setIsPlaying(true);
+
+    if (audio) {
+      try {
+        usingFallbackClockRef.current = false;
+        audio.currentTime = liveTimeRef.current;
+        await audio.play();
+      } catch {
+        usingFallbackClockRef.current = true;
+      }
+    }
+  }, []);
+
+  const pausePlayback = useCallback(() => {
+    const audio = audioRef.current;
+    livePlayingRef.current = false;
+    setIsPlaying(false);
+    if (audio && !audio.paused) {
+      audio.pause();
+    }
+  }, []);
+
+  const togglePlay = useCallback(() => {
+    if (!enteredRef.current) return;
+    if (livePlayingRef.current) {
+      pausePlayback();
+    } else {
+      const maxDur = liveDurationRef.current > 0 ? liveDurationRef.current : 273.37;
+      if (liveTimeRef.current >= maxDur - 0.15) {
+        liveTimeRef.current = 0;
+        setUiTime(0);
+      }
+      void startPlayback();
+    }
+  }, [pausePlayback, startPlayback]);
+
+  const toggleMute = useCallback(() => {
+    const audio = audioRef.current;
+    setIsMuted((prev) => {
+      const next = !prev;
+      if (audio) audio.muted = next;
+      return next;
+    });
+  }, []);
+
+  const handleSeek = useCallback((nextTime: number) => {
+    const maxDur = liveDurationRef.current > 0 ? liveDurationRef.current : 273.37;
+    const clamped = Math.max(0, Math.min(maxDur, nextTime));
+    liveTimeRef.current = clamped;
+    setUiTime(clamped);
+    const audio = audioRef.current;
+    if (audio && audio.readyState >= 1) {
+      try {
+        audio.currentTime = clamped;
+      } catch {
+        // ignore seek before ready
+      }
+    }
+  }, []);
+
+  const handleStartJourney = useCallback(() => {
+    enteredRef.current = true;
+    setHasEntered(true);
+    liveTimeRef.current = 0;
+    setUiTime(0);
+    void startPlayback();
+  }, [startPlayback]);
+
+  const handleFlowerTransitionComplete = useCallback(() => {
+    setShowFlowers(false);
+  }, []);
+
+  const handleRestartToFlowers = useCallback(() => {
+    pausePlayback();
+    liveTimeRef.current = 0;
+    setUiTime(0);
+    portalRequestedRef.current = false;
+    transitionPulseFiredRef.current = false;
+    setSelectedPhotoIndex(null);
+    setNeonPulseBoost(false);
+    enteredRef.current = false;
+    setHasEntered(false);
+    setShowFlowers(true);
+    const audio = audioRef.current;
+    if (audio && audio.readyState >= 1) {
+      try {
+        audio.currentTime = 0;
+      } catch {
+        // ignore
+      }
+    }
+  }, [pausePlayback]);
+
+  const boostTimerRef = useRef<number | null>(null);
+  const handleBlackHoleClick = useCallback(() => {
+    if (liveTimeRef.current < TIMELINE.LYRICODE_START) {
+      portalRequestedRef.current = true;
+    }
+    setNeonPulseBoost(true);
+    if (boostTimerRef.current) window.clearTimeout(boostTimerRef.current);
+    boostTimerRef.current = window.setTimeout(() => {
+      setNeonPulseBoost(false);
+    }, 950);
+  }, []);
+
+  const handlePhotoClick = useCallback((photoIndex: number) => {
+    setSelectedPhotoIndex(photoIndex);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (boostTimerRef.current) window.clearTimeout(boostTimerRef.current);
+    };
+  }, []);
+
+  // Keyboard shortcuts (Space = play/pause, Arrows = +/-2s, M = mute, H = hide/show controls)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!enteredRef.current || modalOpenRef.current) return;
+      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLButtonElement) return;
+      if (e.code === 'Space') {
+        e.preventDefault();
+        togglePlay();
+      } else if (e.code === 'ArrowRight') {
+        handleSeek(liveTimeRef.current + 2);
+      } else if (e.code === 'ArrowLeft') {
+        handleSeek(liveTimeRef.current - 2);
+      } else if (e.key === 'm' || e.key === 'M') {
+        toggleMute();
+      } else if (e.key === 'h' || e.key === 'H') {
+        setDockCollapsed((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [handleSeek, toggleMute, togglePlay]);
+
+  const getGalaxyState = useCallback(
+    () => ({
+      audioTime: liveTimeRef.current,
+      isPlaying: livePlayingRef.current,
+      isEntered: enteredRef.current,
+      portalRequested: portalRequestedRef.current,
+      isModalOpen: modalOpenRef.current,
+    }),
+    [],
+  );
+
+  const getLyricodePlayback = useCallback(
+    () => ({
+      audioTime: liveTimeRef.current,
+      duration: liveDurationRef.current,
+      isPlaying: livePlayingRef.current,
+    }),
+    [],
+  );
+
+  // Smooth cinematic fade-in at 01:48 (108s) and fade-out at FINALE_START (252.2s) for the photo gathering finale
+  const lyricodeFadeIn = Math.max(
+    0,
+    Math.min(1, (uiTime - TIMELINE.LYRICODE_TRANSITION_START) / 1.8),
+  );
+  const lyricodeFadeOut =
+    uiTime >= TIMELINE.FINALE_START
+      ? Math.max(0, 1 - (uiTime - TIMELINE.FINALE_START) / 1.8)
+      : 1;
+  const lyricodeOpacity = lyricodeFadeIn * lyricodeFadeOut;
+  const lyricodeVisible =
+    hasEntered &&
+    uiTime >= TIMELINE.LYRICODE_TRANSITION_START &&
+    uiTime < TIMELINE.FINALE_START + 2.1;
+
+  // Show aesthetic glowing neon neo-brutalist "MyPinoyyy" mark during Galaxy Scene 2 (hidden cleanly during Lyricode)
+  const showMyPinoyyy =
+    hasEntered && !showFlowers && uiTime < TIMELINE.LYRICODE_TRANSITION_START;
+
+  return (
+    <main className="relative w-screen h-[100dvh] overflow-hidden bg-[#020108] select-none">
+      {/* Single Master Audio Source for All Scenes (never restarts across transitions) */}
+      <audio ref={audioRef} src={AUDIO_SRC} preload="auto" playsInline />
+
+      {/* SCENE 2, SCENE 3 & FINALE: 3D Galaxy Black Hole + 703 Dense Circular Orbit Photos + Light Beam + Interactive 360° Orbit & Zoom */}
+      <GalaxyCanvas
+        getState={getGalaxyState}
+        onBlackHoleClick={handleBlackHoleClick}
+        onPhotoClick={handlePhotoClick}
+        engineRef={galaxyEngineRef}
+      />
+
+      {/* SCENE 3: Preserved Remotion Lyricode Engine (appears seamlessly at 01:48, fades out cleanly at 04:12) */}
+      <LyricodeStage
+        getPlayback={getLyricodePlayback}
+        visible={lyricodeVisible}
+        opacity={lyricodeOpacity}
+      />
+
+      {/* SCENE 1: Realistic 3D Blooming Rose Canopy Opening (parts cleanly into the Galaxy below) */}
+      {showFlowers && (
+        <FlowerOpening
+          onStartJourney={handleStartJourney}
+          onTransitionComplete={handleFlowerTransitionComplete}
+        />
+      )}
+
+      {/* Glowing Aesthetic Neon Neo-Brutalist "MyPinoyyy" Signature */}
+      {showMyPinoyyy && (
+        <div
+          className="fixed left-1/2 -translate-x-1/2 z-30 pointer-events-none"
+          style={{ top: 'max(1rem, env(safe-area-inset-top))' }}
+        >
+          <div
+            className="px-4 py-1.5 sm:px-7 sm:py-2 -rotate-1 transition-transform duration-300 ease-out"
+            style={{
+              backgroundColor: 'rgba(9, 5, 24, 0.9)',
+              border: '2.5px solid #25d8ff',
+              boxShadow: neonPulseBoost
+                ? '6px 6px 0px #ff2bd6, 0 0 24px rgba(37, 216, 255, 0.9), 0 0 46px rgba(255, 43, 214, 0.65)'
+                : '5px 5px 0px #ff2bd6, 0 0 16px rgba(37, 216, 255, 0.55), 0 0 32px rgba(255, 43, 214, 0.35)',
+              transform: neonPulseBoost ? 'scale(1.07) rotate(-1deg)' : 'scale(1) rotate(-1deg)',
+            }}
+          >
+            <span
+              className="block font-extrabold text-[1.15rem] sm:text-[1.65rem] tracking-[0.06em] text-white whitespace-nowrap"
+              style={{
+                fontFamily: "var(--font-sans)",
+                textShadow:
+                  '2px 2px 0px #ff2bd6, 0 0 10px #ffffff, 0 0 20px #25d8ff, 0 0 36px #ff2bd6',
+              }}
+            >
+              MyPinoyyy
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* Futuristic Holographic Memory Viewer Modal (opens on clicking any of the 703 photos!) */}
+      <PhotoHoloModal
+        photoIndex={selectedPhotoIndex}
+        onClose={() => setSelectedPhotoIndex(null)}
+        onSelectIndex={(idx) => setSelectedPhotoIndex(idx)}
+      />
+
+      {/* Minimal Collapsible Cinema Audio Controls (only shown after entering journey) */}
+      {hasEntered && (
+        <CinemaAudioBar
+          currentTime={uiTime}
+          duration={duration}
+          isPlaying={isPlaying}
+          isMuted={isMuted}
+          collapsed={dockCollapsed}
+          onTogglePlay={togglePlay}
+          onToggleMute={toggleMute}
+          onSeek={handleSeek}
+          onRestart={handleRestartToFlowers}
+          onToggleCollapse={() => setDockCollapsed((c) => !c)}
+        />
+      )}
+    </main>
+  );
+}

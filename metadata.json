@@ -1,0 +1,6 @@
+{
+  "name": "A Little Universe — Cinematic Love Journey",
+  "description": "An interactive 3D cinematic love journey through a blooming rose garden, a relativistic galaxy black hole of orbiting memories, and a synchronized neon Lyricode finale.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
