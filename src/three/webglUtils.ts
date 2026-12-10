@@ -7,14 +7,15 @@ export interface MobilePerformanceProfile {
   isMobile: boolean;
   isLowEnd: boolean;
   maxPixelRatio: number;
+  particleDprScale: number;
   antialias: boolean;
   maxPhotoTextureSize: number;
 }
 
 /**
  * Detects mobile / touch / constrained-hardware devices so Three.js engines
- * automatically tune pixelRatio, geometry density, texture resolution, and
- * shader complexity for smooth 60fps playback without lag or overheating.
+ * automatically tune pixelRatio, geometry density, and texture resolution
+ * while preserving full neon glow, bloom, and brightness across mobile & desktop.
  */
 export function getMobilePerformanceProfile(): MobilePerformanceProfile {
   if (cachedMobileProfile !== null) return cachedMobileProfile;
@@ -32,25 +33,69 @@ export function getMobilePerformanceProfile(): MobilePerformanceProfile {
 
   const isMobile = isMobileUA || (isCoarsePointer && isTouchDevice) || smallViewport;
   const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 4 : 4;
-  const mem = typeof navigator !== 'undefined' ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory || 4 : 4;
-  const isLowEnd = isMobile && (cores <= 4 || mem <= 4);
+  // Note: iOS Safari omits navigator.deviceMemory and many Android browsers cap it at 4 for privacy,
+  // so only classify truly constrained <= 2-core / <= 2GB hardware as low-end.
+  const rawMem =
+    typeof navigator !== 'undefined'
+      ? (navigator as Navigator & { deviceMemory?: number }).deviceMemory
+      : undefined;
+  const isLowEnd = isMobile && (cores <= 2 || (rawMem !== undefined && rawMem <= 2));
 
   const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
   const maxPixelRatio = isLowEnd
-    ? Math.min(dpr, 1.05)
+    ? Math.min(dpr, 1.25)
     : isMobile
-      ? Math.min(dpr, 1.35)
+      ? Math.min(dpr, 1.5)
       : Math.min(dpr, 2.0);
+  const particleDprScale = Math.min(dpr, 2.0);
 
   cachedMobileProfile = {
     isMobile,
     isLowEnd,
     maxPixelRatio,
+    particleDprScale,
     // On high-DPR mobile screens, disabling MSAA avoids expensive tile-GPU resolve passes while remaining crisp
     antialias: !isMobile,
-    maxPhotoTextureSize: isLowEnd ? 320 : isMobile ? 448 : 1024,
+    maxPhotoTextureSize: isLowEnd ? 384 : isMobile ? 512 : 1024,
   };
   return cachedMobileProfile;
+}
+
+/**
+ * Creates a mobile-GPU-safe WebGLRenderTarget for EffectComposer / UnrealBloomPass.
+ * Never uses FloatType (which fails on many Adreno/Mali/Apple mobile GPUs); prefers
+ * HalfFloatType when renderable, otherwise falls back cleanly to UnsignedByteType.
+ */
+export function createCompatibleComposerRenderTarget(
+  renderer: THREE.WebGLRenderer,
+  width: number,
+  height: number,
+  pixelRatio: number,
+): THREE.WebGLRenderTarget {
+  const gl = renderer.getContext();
+  const isWebGL2 = renderer.capabilities.isWebGL2;
+  const canRenderHalfFloat = isWebGL2
+    ? Boolean(gl.getExtension('EXT_color_buffer_half_float') || gl.getExtension('EXT_color_buffer_float'))
+    : Boolean(gl.getExtension('OES_texture_half_float') && gl.getExtension('EXT_color_buffer_half_float'));
+  const canFilterHalfFloat = isWebGL2
+    ? true
+    : Boolean(gl.getExtension('OES_texture_half_float_linear'));
+
+  const texType: THREE.TextureDataType =
+    canRenderHalfFloat && canFilterHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType;
+
+  return new THREE.WebGLRenderTarget(
+    Math.max(1, Math.floor(width * pixelRatio)),
+    Math.max(1, Math.floor(height * pixelRatio)),
+    {
+      type: texType,
+      format: THREE.RGBAFormat,
+      minFilter: THREE.LinearFilter,
+      magFilter: THREE.LinearFilter,
+      depthBuffer: true,
+      stencilBuffer: false,
+    },
+  );
 }
 
 /**
@@ -330,6 +375,34 @@ export function createBandedPlanetTexture(
     ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.08)' : 'rgba(20,10,45,0.12)';
     ctx.fillRect(0, y, size, size / 22);
   }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Generates a rich multi-stop radial pink-white-magenta aura halo texture
+ * placed directly behind the 3D Heart Black Hole with AdditiveBlending so the
+ * radiant pink-white cosmic aura shines brightly on ALL mobile browsers (Android Chrome & iOS Safari).
+ */
+export function createHeartAuraTexture(size = 256): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const half = size / 2;
+
+  const grad = ctx.createRadialGradient(half, half, 0, half, half, half);
+  grad.addColorStop(0.0, 'rgba(255, 246, 252, 0.96)');
+  grad.addColorStop(0.18, 'rgba(255, 178, 224, 0.85)');
+  grad.addColorStop(0.36, 'rgba(255, 76, 178, 0.62)');
+  grad.addColorStop(0.58, 'rgba(196, 44, 218, 0.30)');
+  grad.addColorStop(0.80, 'rgba(122, 34, 196, 0.10)');
+  grad.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;

@@ -12,6 +12,8 @@ import {
 } from './celestialArt';
 import {
   createBandedPlanetTexture,
+  createCompatibleComposerRenderTarget,
+  createHeartAuraTexture,
   createHeartSparkleTexture,
   createNebulaCloudTexture,
   createResizedPhotoTexture,
@@ -324,12 +326,14 @@ export class GalaxyExperience {
   private container: HTMLElement;
   private renderer: THREE.WebGLRenderer;
   private composer: EffectComposer | null = null;
+  private composerRT: THREE.WebGLRenderTarget | null = null;
   private bloomPass: UnrealBloomPass | null = null;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private envRT: THREE.WebGLRenderTarget | null = null;
   private isSoftwareGl: boolean;
   private profile: MobilePerformanceProfile;
+  private particleDpr = 1.0;
   private warmedUpWhileHidden = false;
 
   private getState: () => GalaxyStateSnapshot;
@@ -343,6 +347,10 @@ export class GalaxyExperience {
   private accretionMat!: THREE.ShaderMaterial;
   private lensingMat!: THREE.ShaderMaterial;
   private lensingMesh!: THREE.Mesh;
+  private heartAuraOuter!: THREE.Sprite;
+  private heartAuraOuterMat!: THREE.SpriteMaterial;
+  private heartAuraInner!: THREE.Sprite;
+  private heartAuraInnerMat!: THREE.SpriteMaterial;
   private heartShockwaves: Array<{ mesh: THREE.Mesh; mat: THREE.ShaderMaterial; delay: number }> = [];
   private gravWaves: Array<{ mesh: THREE.Mesh; mat: THREE.ShaderMaterial; phase: number }> = [];
   private clickProxyMesh!: THREE.Mesh;
@@ -430,8 +438,8 @@ export class GalaxyExperience {
   // 3-layer elliptical photo orbit system (all 19 original couple photos, undistorted)
   private photoOrbitGroup = new THREE.Group();
   private photoItems: OrbitPhotoItem[] = [];
-  private orbitGuideLines: THREE.LineLoop[] = [];
-  private orbitGuideMats: THREE.LineBasicMaterial[] = [];
+  private orbitGuideLines: THREE.Mesh[] = [];
+  private orbitGuideMats: THREE.MeshBasicMaterial[] = [];
   private tetherLine!: THREE.LineSegments;
   private tetherPositions!: Float32Array;
   private tetherMat!: THREE.LineBasicMaterial;
@@ -509,7 +517,9 @@ export class GalaxyExperience {
     this.onPhotoClick = onPhotoClick;
     this.isSoftwareGl = detectSoftwareWebGL();
     this.profile = getMobilePerformanceProfile();
-    this.beamSegments = this.profile.isMobile ? 24 : 48;
+    // Scale particles by Math.min(devicePixelRatio, 2) (+18% lift on mobile retina screens)
+    this.particleDpr = this.profile.particleDprScale * (this.profile.isMobile ? 1.18 : 1.0);
+    this.beamSegments = this.profile.isMobile ? 28 : 48;
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x05020c);
@@ -527,7 +537,8 @@ export class GalaxyExperience {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    // +16% exposure boost on mobile so galaxy & neon glow look as luminous as desktop!
+    this.renderer.toneMappingExposure = this.profile.isMobile ? 1.22 : 1.05;
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : this.profile.maxPixelRatio);
     this.renderer.setSize(w, h);
     this.renderer.domElement.style.display = 'block';
@@ -549,22 +560,33 @@ export class GalaxyExperience {
       this.freeExploreMode = true;
     });
 
-    // Controlled selective UnrealBloomPass: crisp neon glow without white-out blowout or photo washout
-    if (!this.isSoftwareGl && !this.profile.isLowEnd) {
-      const composer = new EffectComposer(this.renderer);
-      composer.setPixelRatio(this.profile.isMobile ? Math.min(1.1, this.profile.maxPixelRatio) : this.profile.maxPixelRatio);
-      composer.setSize(w, h);
-      composer.addPass(new RenderPass(this.scene, this.camera));
-      const bloom = new UnrealBloomPass(
-        new THREE.Vector2(w, h),
-        this.profile.isMobile ? 0.3 : 0.42, // controlled crisp neon glow (never white blowout!)
-        0.42, // tighter, cleaner halo radius
-        0.88, // high threshold so ONLY razor-sharp neon accents bloom & photo cards stay crisp!
-      );
-      composer.addPass(bloom);
-      composer.addPass(new OutputPass());
-      this.composer = composer;
-      this.bloomPass = bloom;
+    // Mobile-compatible EffectComposer + UnrealBloomPass (enabled on BOTH desktop & mobile!)
+    // Explicitly selects HalfFloatType or UnsignedByteType render target (never FloatType) for Android Chrome & iOS Safari compatibility.
+    if (!this.isSoftwareGl) {
+      try {
+        const composerPr = this.profile.isMobile
+          ? Math.min(1.35, this.profile.maxPixelRatio)
+          : this.profile.maxPixelRatio;
+        const rt = createCompatibleComposerRenderTarget(this.renderer, w, h, composerPr);
+        const composer = new EffectComposer(this.renderer, rt);
+        composer.setPixelRatio(composerPr);
+        composer.setSize(w, h);
+        composer.addPass(new RenderPass(this.scene, this.camera));
+        const bloom = new UnrealBloomPass(
+          new THREE.Vector2(w, h),
+          this.profile.isMobile ? 0.48 : 0.42, // +15% mobile neon bloom so Heart Black Hole shines vividly on phones
+          this.profile.isMobile ? 0.48 : 0.42,
+          this.profile.isMobile ? 0.82 : 0.86, // keeps couple photos crisp & unbloomed while neon pink-white glows!
+        );
+        composer.addPass(bloom);
+        composer.addPass(new OutputPass());
+        this.composerRT = rt;
+        this.composer = composer;
+        this.bloomPass = bloom;
+      } catch {
+        this.composer = null;
+        this.bloomPass = null;
+      }
     }
 
     // Desktop gets studio PMREM reflections; mobile uses crisp direct cosmic lights (zero IBL cost)
@@ -576,23 +598,24 @@ export class GalaxyExperience {
     }
 
     // Balanced romantic ambient cosmic lighting (original mood, clear photos)
-    const hemi = new THREE.HemisphereLight(0xdccaff, 0x12092a, this.profile.isMobile ? 1.45 : 1.25);
+    const hemi = new THREE.HemisphereLight(0xdccaff, 0x12092a, this.profile.isMobile ? 1.55 : 1.25);
     this.scene.add(hemi);
-    const key = new THREE.DirectionalLight(0xffeaf8, this.profile.isMobile ? 1.5 : 1.35);
+    const key = new THREE.DirectionalLight(0xffeaf8, this.profile.isMobile ? 1.6 : 1.35);
     key.position.set(16, 22, 18);
     this.scene.add(key);
-    const coreLight = new THREE.PointLight(0xff66c4, 3.4, 56, 1.4);
+    const coreLight = new THREE.PointLight(0xff66c4, this.profile.isMobile ? 4.0 : 3.4, 56, 1.4);
     coreLight.position.set(0, 0, 0);
     this.scene.add(coreLight);
 
     const glowTex = createSoftGlowTexture(this.profile.isMobile ? 96 : 128);
     const heartTex = createHeartSparkleTexture(64);
-    this.textures.push(glowTex, heartTex);
+    const heartAuraTex = createHeartAuraTexture(this.profile.isMobile ? 192 : 256);
+    this.textures.push(glowTex, heartTex, heartAuraTex);
 
     this.buildCosmicNebulaBackdrop();
     this.buildStarfieldAndDust(glowTex);
     this.buildNebulaClouds();
-    this.buildBlackHole(heartTex);
+    this.buildBlackHole(heartTex, heartAuraTex);
     this.buildWormholeBridge();
     this.buildZodiacAndCelestialBackdrop(glowTex);
     this.buildInwardAccretionStream(glowTex);
@@ -662,6 +685,7 @@ export class GalaxyExperience {
     this.backdropMat = new THREE.ShaderMaterial({
       uniforms: {
         uTime: { value: 0 },
+        uMobileBoost: { value: this.profile.isMobile ? 1.22 : 1.0 },
       },
       vertexShader: `
         varying vec3 vDir;
@@ -672,6 +696,7 @@ export class GalaxyExperience {
       `,
       fragmentShader: `
         uniform float uTime;
+        uniform float uMobileBoost;
         varying vec3 vDir;
 
         float hash(vec2 p) {
@@ -718,8 +743,10 @@ export class GalaxyExperience {
           col = mix(col, darkMagenta, smoothstep(0.38, 0.82, n1 * 0.7 + n2 * 0.3) * (0.35 + 0.45 * band));
           col += neonPink * pow(smoothstep(0.48, 0.88, n2), 1.8) * band * 0.34;
           col += roseGold * goldArc * 0.30;
+          col *= uMobileBoost;
 
           gl_FragColor = vec4(col, 1.0);
+          ${this.composer ? '' : '#include <colorspace_fragment>'}
         }
       `,
       side: THREE.BackSide,
@@ -732,8 +759,8 @@ export class GalaxyExperience {
   }
 
   private buildStarfieldAndDust(glowTex: THREE.CanvasTexture): void {
-    // 1. Natural twinkling deep-space stars (77-85% reduction on mobile for smooth 50-60fps)
-    const count = this.profile.isLowEnd ? 620 : this.profile.isMobile ? 950 : 4200;
+    // 1. Natural twinkling deep-space stars (rich density & DPR-scaled brightness on both mobile & desktop)
+    const count = this.profile.isLowEnd ? 1100 : this.profile.isMobile ? 1650 : 4200;
     const positions = new Float32Array(count * 3);
     const sizes = new Float32Array(count);
     const phases = new Float32Array(count);
@@ -778,7 +805,7 @@ export class GalaxyExperience {
       uniforms: {
         uTime: { value: 0 },
         uMap: { value: glowTex },
-        uPixelRatio: { value: this.renderer.getPixelRatio() },
+        uPixelRatio: { value: this.particleDpr },
         uOpacity: { value: 1.0 },
       },
       vertexShader: `
@@ -819,8 +846,8 @@ export class GalaxyExperience {
     const stars = new THREE.Points(geo, this.starMat);
     this.scene.add(stars);
 
-    // 2. Volumetric cosmic dust particles with varied sizes & depths (79-87% reduction on mobile)
-    const dustCount = this.profile.isLowEnd ? 420 : this.profile.isMobile ? 680 : 3200;
+    // 2. Volumetric cosmic dust particles with varied sizes & depths (DPR-scaled on mobile)
+    const dustCount = this.profile.isLowEnd ? 720 : this.profile.isMobile ? 1150 : 3200;
     const dustPos = new Float32Array(dustCount * 3);
     const dustCol = new Float32Array(dustCount * 3);
     const dustSize = new Float32Array(dustCount);
@@ -863,8 +890,8 @@ export class GalaxyExperience {
       uniforms: {
         uTime: { value: 0 },
         uMap: { value: glowTex },
-        uPixelRatio: { value: this.renderer.getPixelRatio() },
-        uOpacity: { value: 0.55 },
+        uPixelRatio: { value: this.particleDpr },
+        uOpacity: { value: this.profile.isMobile ? 0.68 : 0.55 },
       },
       vertexShader: `
         attribute float aSize;
@@ -915,19 +942,21 @@ export class GalaxyExperience {
       { pos: [-50, -16, 20], scale: 128, c1: '#2e1c7a', c2: '#b0349e', rot: 1.2, seed: 7.4 },
       { pos: [48, 16, 24], scale: 134, c1: '#6e1e86', c2: '#f278b8', rot: -0.9, seed: 9.2 },
     ];
-    const nebulaConfigs = this.profile.isMobile ? allNebulae.slice(0, 3) : allNebulae;
+    // Keep all 5 pre-baked cosmic nebula layers active on mobile too (5 simple quads = near-zero GPU cost!)
+    const nebulaConfigs = allNebulae;
 
     const planeGeo = new THREE.PlaneGeometry(1, 1);
     this.geometries.push(planeGeo);
 
     const texSize = this.profile.isMobile ? 192 : 256;
+    const nebulaOpacity = this.profile.isMobile ? 0.30 : 0.24;
     for (const cfg of nebulaConfigs) {
       const tex = createNebulaCloudTexture(cfg.c1, cfg.c2, cfg.seed, texSize);
       this.textures.push(tex);
       const mat = new THREE.MeshBasicMaterial({
         map: tex,
         transparent: true,
-        opacity: 0.23,
+        opacity: nebulaOpacity,
         depthWrite: false,
         side: THREE.DoubleSide,
         blending: THREE.AdditiveBlending,
@@ -944,12 +973,46 @@ export class GalaxyExperience {
     }
   }
 
-  private buildBlackHole(heartTex: THREE.CanvasTexture): void {
+  private buildBlackHole(heartTex: THREE.CanvasTexture, heartAuraTex: THREE.CanvasTexture): void {
     // Dominant, majestic 3D Heart Black Hole centerpiece matching reference scale!
     this.blackHoleGroup.scale.setScalar(1.72);
+    const mobileGlowBoost = this.profile.isMobile ? 1.2 : 1.0;
+
+    // 0. Guaranteed Dual-Layer Additive Radial Pink-White-Magenta Glow Halo directly behind the Heart Core
+    // Ensures radiant cosmic aura around the 3D Heart Black Hole on 100% of mobile browsers (Android Chrome & iOS Safari)
+    // while depthTest against the opaque #000000 heartCoreMesh keeps the interior void-black from every angle!
+    this.heartAuraOuterMat = new THREE.SpriteMaterial({
+      map: heartAuraTex,
+      color: 0xff62c4,
+      transparent: true,
+      opacity: this.profile.isMobile ? 0.62 : 0.44,
+      depthWrite: false,
+      depthTest: true,
+      blending: THREE.AdditiveBlending,
+    });
+    this.heartAuraInnerMat = new THREE.SpriteMaterial({
+      map: heartAuraTex,
+      color: 0xffd2ee,
+      transparent: true,
+      opacity: this.profile.isMobile ? 0.66 : 0.48,
+      depthWrite: false,
+      depthTest: true,
+      blending: THREE.AdditiveBlending,
+    });
+    this.materials.push(this.heartAuraOuterMat, this.heartAuraInnerMat);
+
+    this.heartAuraOuter = new THREE.Sprite(this.heartAuraOuterMat);
+    this.heartAuraOuter.scale.setScalar(16.2);
+    this.heartAuraOuter.renderOrder = 1;
+    this.blackHoleGroup.add(this.heartAuraOuter);
+
+    this.heartAuraInner = new THREE.Sprite(this.heartAuraInnerMat);
+    this.heartAuraInner.scale.setScalar(9.6);
+    this.heartAuraInner.renderOrder = 2;
+    this.blackHoleGroup.add(this.heartAuraInner);
 
     // 1. 3D Sculpted Heart-Shaped Singularity (pitch-black core + blazing neon pink/magenta/rose-gold Fresnel rim)
-    const coreGeo = create3DHeartGeometry(0.145, this.profile.isMobile ? 20 : 32);
+    const coreGeo = create3DHeartGeometry(0.145, this.profile.isMobile ? 22 : 32);
     this.geometries.push(coreGeo);
 
     this.eventHorizonMat = new THREE.ShaderMaterial({
@@ -957,6 +1020,7 @@ export class GalaxyExperience {
         uPulse: { value: 0 },
         uHover: { value: 0 },
         uTransition: { value: 0 },
+        uMobileBoost: { value: mobileGlowBoost },
       },
       vertexShader: `
         varying vec3 vNormal;
@@ -972,21 +1036,23 @@ export class GalaxyExperience {
         uniform float uPulse;
         uniform float uHover;
         uniform float uTransition;
+        uniform float uMobileBoost;
         varying vec3 vNormal;
         varying vec3 vViewPos;
         void main() {
           vec3 viewDir = normalize(vViewPos);
           float ndotv = max(0.0, dot(normalize(vNormal), viewDir));
           // Keep interior 100% pure void black (#000000); glow strictly on the razor-thin outer event horizon edge!
-          float fresnel = pow(1.0 - ndotv, 6.2);
-          float thinRim = pow(1.0 - ndotv, 13.0);
-          vec3 neonPink = vec3(0.95, 0.22, 0.62);
-          vec3 magenta = vec3(0.76, 0.16, 0.86);
-          vec3 roseGold = vec3(1.0, 0.76, 0.72);
+          float fresnel = pow(1.0 - ndotv, 6.0);
+          float thinRim = pow(1.0 - ndotv, 12.5);
+          vec3 neonPink = vec3(0.98, 0.24, 0.64);
+          vec3 magenta = vec3(0.78, 0.18, 0.88);
+          vec3 roseGold = vec3(1.0, 0.78, 0.74);
           vec3 rimColor = mix(neonPink, magenta, 0.35 + uHover * 0.2);
-          vec3 col = rimColor * fresnel * (0.92 + uPulse * 0.9 + uHover * 0.3 + uTransition * 0.6)
-                   + roseGold * thinRim * (1.05 + uPulse * 0.8 + uTransition * 0.7);
+          vec3 col = (rimColor * fresnel * (0.95 + uPulse * 0.9 + uHover * 0.3 + uTransition * 0.6)
+                   + roseGold * thinRim * (1.08 + uPulse * 0.8 + uTransition * 0.7)) * uMobileBoost;
           gl_FragColor = vec4(col, 1.0);
+          ${this.composer ? '' : '#include <colorspace_fragment>'}
         }
       `,
       toneMapped: false,
@@ -1013,6 +1079,7 @@ export class GalaxyExperience {
         uPulse: { value: 0 },
         uHover: { value: 0 },
         uTransition: { value: 0 },
+        uMobileBoost: { value: mobileGlowBoost },
       },
       vertexShader: `
         varying vec3 vPos;
@@ -1026,6 +1093,7 @@ export class GalaxyExperience {
         uniform float uPulse;
         uniform float uHover;
         uniform float uTransition;
+        uniform float uMobileBoost;
         varying vec3 vPos;
 
         float hash(vec2 p) {
@@ -1070,9 +1138,10 @@ export class GalaxyExperience {
           col = mix(col, colMagenta, smoothstep(0.56, 1.0, normR));
 
           float energy = (plasma * 0.68 + innerPhotonBoost) * innerFade * outerFade * doppler;
-          float boost = 1.0 + uPulse * 0.75 + uHover * 0.2 + uTransition * 0.55;
+          float boost = (1.0 + uPulse * 0.75 + uHover * 0.2 + uTransition * 0.55) * uMobileBoost;
 
-          gl_FragColor = vec4(col * energy * boost * 0.82, clamp(energy * boost * 0.72, 0.0, 0.78));
+          gl_FragColor = vec4(col * energy * boost * 0.84, clamp(energy * boost * 0.76, 0.0, 0.84));
+          ${this.composer ? '' : '#include <colorspace_fragment>'}
         }
       `,
       transparent: true,
@@ -1107,6 +1176,7 @@ export class GalaxyExperience {
         uPulse: { value: 0 },
         uHover: { value: 0 },
         uTransition: { value: 0 },
+        uMobileBoost: { value: this.profile.isMobile ? 1.24 : 1.0 },
       },
       vertexShader: `
         varying vec2 vUv;
@@ -1120,6 +1190,7 @@ export class GalaxyExperience {
         uniform float uPulse;
         uniform float uHover;
         uniform float uTransition;
+        uniform float uMobileBoost;
         varying vec2 vUv;
 
         float dot2(vec2 v) { return dot(v, v); }
@@ -1166,8 +1237,9 @@ export class GalaxyExperience {
           intensity *= smoothstep(0.005, 0.045, d);
           intensity *= smoothstep(1.6, 0.82, length(vUv - 0.5) * 2.0);
 
-          float boost = 1.0 + uPulse * 0.85 + uHover * 0.25 + uTransition * 0.6;
-          gl_FragColor = vec4(col * intensity * boost * 0.78, clamp(intensity * boost * 0.72, 0.0, 0.82));
+          float boost = (1.0 + uPulse * 0.85 + uHover * 0.25 + uTransition * 0.6) * uMobileBoost;
+          gl_FragColor = vec4(col * intensity * boost * 0.82, clamp(intensity * boost * 0.76, 0.0, 0.88));
+          ${this.composer ? '' : '#include <colorspace_fragment>'}
         }
       `,
       transparent: true,
@@ -1283,7 +1355,7 @@ export class GalaxyExperience {
       uniforms: {
         uAlpha: { value: 0 },
         uMap: { value: heartTex },
-        uPixelRatio: { value: this.renderer.getPixelRatio() },
+        uPixelRatio: { value: this.particleDpr },
       },
       vertexShader: `
         attribute float aSize;
@@ -1355,10 +1427,12 @@ export class GalaxyExperience {
     const lowerCoreGeo = createWormholeFunnelGeometry(lowerCurve, lengthSegs, radialSegs, 0.55, 4.2);
     this.geometries.push(upperGeo, lowerGeo, upperCoreGeo, lowerCoreGeo);
 
+    const wormholeBoost = this.profile.isMobile ? 1.2 : 1.0;
     this.wormholeMat = new THREE.ShaderMaterial({
       uniforms: {
         uTime: { value: 0 },
         uPulse: { value: 0 },
+        uMobileBoost: { value: wormholeBoost },
       },
       vertexShader: `
         varying vec2 vUv;
@@ -1375,6 +1449,7 @@ export class GalaxyExperience {
       fragmentShader: `
         uniform float uTime;
         uniform float uPulse;
+        uniform float uMobileBoost;
         varying vec2 vUv;
         varying vec3 vNormal;
         varying vec3 vViewPos;
@@ -1404,9 +1479,10 @@ export class GalaxyExperience {
           col = mix(col, colWhite, clamp((longFibers + energyRings) * 0.42, 0.0, 1.0));
 
           float energy = (0.22 * rim + longFibers * 0.52 + energyRings * 0.54 + swirlMist * 0.12) * envelope;
-          float boost = 1.0 + uPulse * 0.65;
+          float boost = (1.0 + uPulse * 0.65) * uMobileBoost;
 
-          gl_FragColor = vec4(col * energy * boost * 0.74, clamp(energy * boost * 0.56, 0.0, 0.62));
+          gl_FragColor = vec4(col * energy * boost * 0.76, clamp(energy * boost * 0.6, 0.0, 0.68));
+          ${this.composer ? '' : '#include <colorspace_fragment>'}
         }
       `,
       transparent: true,
@@ -1419,6 +1495,7 @@ export class GalaxyExperience {
       uniforms: {
         uTime: { value: 0 },
         uPulse: { value: 0 },
+        uMobileBoost: { value: wormholeBoost },
       },
       vertexShader: `
         varying vec2 vUv;
@@ -1430,6 +1507,7 @@ export class GalaxyExperience {
       fragmentShader: `
         uniform float uTime;
         uniform float uPulse;
+        uniform float uMobileBoost;
         varying vec2 vUv;
         void main() {
           float t = vUv.x;
@@ -1437,8 +1515,9 @@ export class GalaxyExperience {
           float streams = pow(0.5 + 0.5 * sin(twist * 4.0), 4.0);
           float env = smoothstep(0.10, 0.26, t) * (1.0 - smoothstep(0.58, 1.0, t));
           vec3 col = mix(vec3(0.95, 0.32, 0.74), vec3(0.62, 0.30, 0.98), t);
-          float e = (0.16 + streams * 0.44) * env * (1.0 + uPulse * 0.55);
-          gl_FragColor = vec4(col * e * 0.72, clamp(e * 0.42, 0.0, 0.48));
+          float e = (0.16 + streams * 0.44) * env * (1.0 + uPulse * 0.55) * uMobileBoost;
+          gl_FragColor = vec4(col * e * 0.74, clamp(e * 0.46, 0.0, 0.54));
+          ${this.composer ? '' : '#include <colorspace_fragment>'}
         }
       `,
       transparent: true,
@@ -2036,7 +2115,7 @@ export class GalaxyExperience {
   }
 
   private buildInwardAccretionStream(glowTex: THREE.CanvasTexture): void {
-    const count = this.profile.isLowEnd ? 60 : this.profile.isMobile ? 95 : 380;
+    const count = this.profile.isLowEnd ? 110 : this.profile.isMobile ? 165 : 380;
     this.inwardPositions = new Float32Array(count * 3);
     const colors = new Float32Array(count * 3);
 
@@ -2073,11 +2152,11 @@ export class GalaxyExperience {
     this.geometries.push(geo);
 
     const mat = new THREE.PointsMaterial({
-      size: 0.3,
+      size: this.profile.isMobile ? 0.32 * Math.max(1.15, this.profile.particleDprScale * 0.85) : 0.32,
       map: glowTex,
       vertexColors: true,
       transparent: true,
-      opacity: 0.62,
+      opacity: this.profile.isMobile ? 0.8 : 0.64,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
@@ -2103,33 +2182,37 @@ export class GalaxyExperience {
     });
     this.materials.push(frameMat);
 
-    // 1. Glowing pink-magenta elliptical orbit guide rings spanning widely across the screen
-    const ringSegs = this.profile.isMobile ? 72 : 128;
+    // 1. Glowing pink-magenta elliptical 3D orbit rings (lightweight closed TubeGeometry scaled by DPR so
+    //    orbit lines stay visibly bright & crisp on 2x/3x Retina mobile screens instead of 1px WebGL lines!)
+    const ringSegs = this.profile.isMobile ? 68 : 112;
     const guideColors = [0xff72cc, 0xff54be, 0xd868ff];
+    const orbitThicknessScale = (0.72 + this.profile.particleDprScale * 0.28) * (this.profile.isMobile ? 1.25 : 1.0);
     ORBIT_LAYERS.forEach((layer, li) => {
-      const pts: number[] = [];
+      const curvePts: THREE.Vector3[] = [];
       for (let s = 0; s < ringSegs; s++) {
         const ang = (s / ringSegs) * Math.PI * 2;
-        evalEllipticalOrbit(ang, layer.rx, layer.rz, layer.tiltX, layer.tiltZ, 0, _v1);
-        pts.push(_v1.x, _v1.y, _v1.z);
+        const p = new THREE.Vector3();
+        evalEllipticalOrbit(ang, layer.rx, layer.rz, layer.tiltX, layer.tiltZ, 0, p);
+        curvePts.push(p);
       }
-      const gGeo = new THREE.BufferGeometry();
-      gGeo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+      const curve = new THREE.CatmullRomCurve3(curvePts, true);
+      const tubeRadius = (0.04 + li * 0.008) * orbitThicknessScale;
+      const gGeo = new THREE.TubeGeometry(curve, ringSegs, tubeRadius, 3, true);
       this.geometries.push(gGeo);
 
-      const gMat = new THREE.LineBasicMaterial({
+      const gMat = new THREE.MeshBasicMaterial({
         color: guideColors[li % guideColors.length],
         transparent: true,
-        opacity: li === 0 ? 0.72 : li === 1 ? 0.62 : 0.48,
+        opacity: (li === 0 ? 0.72 : li === 1 ? 0.62 : 0.48) * (this.profile.isMobile ? 1.15 : 1.0),
         depthWrite: false,
         blending: THREE.AdditiveBlending,
       });
       this.materials.push(gMat);
       this.orbitGuideMats.push(gMat);
 
-      const loop = new THREE.LineLoop(gGeo, gMat);
-      this.scene.add(loop);
-      this.orbitGuideLines.push(loop);
+      const ringMesh = new THREE.Mesh(gGeo, gMat);
+      this.scene.add(ringMesh);
+      this.orbitGuideLines.push(ringMesh);
     });
 
     // 2. Distribute all 19 original couple photos evenly across the 3 elliptical orbit layers
@@ -2185,7 +2268,7 @@ export class GalaxyExperience {
         // Smooth antialiased rounded outer edge (100% opaque photo interior)
         // Soft-clamp below bloom threshold when EffectComposer is active so photos stay crisp & unbloomed!
         float edgeAlpha = 1.0 - smoothstep(-0.007, 0.0, sdf);
-        ${this.composer ? 'col = min(col, vec3(0.82));' : ''}
+        ${this.composer ? 'col = min(col, vec3(0.79));' : ''}
         gl_FragColor = vec4(col, edgeAlpha);
         ${this.composer ? '' : '#include <colorspace_fragment>'}
       }
@@ -2401,7 +2484,7 @@ export class GalaxyExperience {
   }
 
   private buildCosmicFireflies(glowTex: THREE.CanvasTexture): void {
-    const count = this.profile.isLowEnd ? 30 : this.profile.isMobile ? 48 : 190;
+    const count = this.profile.isLowEnd ? 56 : this.profile.isMobile ? 88 : 190;
     this.fireflyPositions = new Float32Array(count * 3);
     const sizes = new Float32Array(count);
     const phases = new Float32Array(count);
@@ -2445,8 +2528,8 @@ export class GalaxyExperience {
       uniforms: {
         uTime: { value: 0 },
         uMap: { value: glowTex },
-        uPixelRatio: { value: this.renderer.getPixelRatio() },
-        uOpacity: { value: 0.72 },
+        uPixelRatio: { value: this.particleDpr },
+        uOpacity: { value: this.profile.isMobile ? 0.85 : 0.72 },
       },
       vertexShader: `
         attribute float aSize;
@@ -2554,7 +2637,7 @@ export class GalaxyExperience {
 
   private buildAbstractCosmicHeart(glowTex: THREE.CanvasTexture): void {
     // Ethereal, abstract volumetric stardust heart silhouette surrounding the black hole (01:15 - 01:43)
-    const count = this.profile.isLowEnd ? 90 : this.profile.isMobile ? 130 : 440;
+    const count = this.profile.isLowEnd ? 150 : this.profile.isMobile ? 220 : 440;
     const scatterPos = new Float32Array(count * 3);
     const heartPos = new Float32Array(count * 3);
     const sizes = new Float32Array(count);
@@ -2616,7 +2699,7 @@ export class GalaxyExperience {
         uPullIn: { value: 0 }, // 0 -> 1 swirling inward into black hole during 01:43-01:48 climax
         uOpacity: { value: 0 },
         uMap: { value: glowTex },
-        uPixelRatio: { value: this.renderer.getPixelRatio() },
+        uPixelRatio: { value: this.particleDpr },
       },
       vertexShader: `
         attribute vec3 aHeartPos;
@@ -3136,20 +3219,24 @@ export class GalaxyExperience {
     this.camera.aspect = w / h;
     this.camera.fov = w < h ? 55 : 45;
     this.camera.updateProjectionMatrix();
+    const renderPr = this.isSoftwareGl ? 1 : this.profile.maxPixelRatio * this.adaptiveDprScale;
     this.renderer.setSize(w, h);
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : this.profile.maxPixelRatio);
+    this.renderer.setPixelRatio(renderPr);
     if (this.composer) {
+      const composerPr = this.profile.isMobile ? Math.min(1.35, renderPr) : renderPr;
+      this.composer.setPixelRatio(composerPr);
       this.composer.setSize(w, h);
     }
     if (this.bloomPass) {
       this.bloomPass.setSize(w, h);
     }
-    const pr = this.renderer.getPixelRatio();
-    this.starMat.uniforms.uPixelRatio.value = pr;
-    this.dustMat.uniforms.uPixelRatio.value = pr;
-    this.fireflyMat.uniforms.uPixelRatio.value = pr;
-    this.heartMat.uniforms.uPixelRatio.value = pr;
-    this.clickBurstMat.uniforms.uPixelRatio.value = pr;
+    // Keep particles scaled cleanly by Math.min(window.devicePixelRatio, 2) on Retina screens
+    this.particleDpr = Math.min(window.devicePixelRatio || 1, 2.0) * (this.profile.isMobile ? 1.18 : 1.0);
+    this.starMat.uniforms.uPixelRatio.value = this.particleDpr;
+    this.dustMat.uniforms.uPixelRatio.value = this.particleDpr;
+    this.fireflyMat.uniforms.uPixelRatio.value = this.particleDpr;
+    this.heartMat.uniforms.uPixelRatio.value = this.particleDpr;
+    this.clickBurstMat.uniforms.uPixelRatio.value = this.particleDpr;
   }
 
   private updateScene(dt: number): void {
@@ -3282,6 +3369,20 @@ export class GalaxyExperience {
     this.lensingMat.uniforms.uTransition.value = bhTransition;
     this.lensingMesh.quaternion.copy(this.camera.quaternion);
 
+    // Position the guaranteed Additive Pink-White-Magenta Glow Aura directly behind the pure #000000 Heart core
+    // along the camera view direction so depthTest keeps the heart interior void-black from all 360° angles!
+    _v1.copy(this.camera.position).normalize();
+    this.heartAuraOuter.position.copy(_v1).multiplyScalar(-1.45);
+    this.heartAuraInner.position.copy(_v1).multiplyScalar(-1.12);
+    const auraBreath = 1.0 + Math.sin(this.simTime * 1.65) * 0.045 + this.clickPulse * 0.34 + climaxEnergy * 0.22;
+    this.heartAuraOuter.scale.setScalar(16.2 * auraBreath);
+    this.heartAuraInner.scale.setScalar(9.6 * (1.0 + Math.sin(this.simTime * 2.1 + 0.8) * 0.035 + this.clickPulse * 0.28));
+    const auraBaseOuter = this.profile.isMobile ? 0.62 : 0.44;
+    const auraBaseInner = this.profile.isMobile ? 0.66 : 0.48;
+    const auraSurge = 1.0 + this.clickPulse * 0.45 + (this.hoverGlow + queuedAura) * 0.2 + bhTransition * 0.35;
+    this.heartAuraOuterMat.opacity = Math.min(0.95, auraBaseOuter * auraSurge);
+    this.heartAuraInnerMat.opacity = Math.min(0.98, auraBaseInner * auraSurge);
+
     this.wormholeMat.uniforms.uTime.value = this.simTime;
     this.wormholeMat.uniforms.uPulse.value = this.clickPulse + climaxEnergy * 0.7;
     this.wormholeCoreMat.uniforms.uTime.value = this.simTime;
@@ -3352,11 +3453,15 @@ export class GalaxyExperience {
     this.gasPlanetMesh.rotation.y = -this.simTime * 0.12;
     this.moonMesh.rotation.y = this.simTime * 0.06;
 
-    // Update stars, volumetric dust & slow-drifting nebulae
+    // Update stars, volumetric dust & slow-drifting nebulae (+18% mobile glow boost)
+    const particleBoost = this.profile.isMobile ? 1.18 : 1.0;
     this.starMat.uniforms.uTime.value = this.simTime;
-    this.starMat.uniforms.uOpacity.value = 0.45 + 0.55 * introReveal;
+    this.starMat.uniforms.uOpacity.value = Math.min(1.0, (0.5 + 0.5 * introReveal) * particleBoost);
     this.dustMat.uniforms.uTime.value = this.simTime;
-    this.dustMat.uniforms.uOpacity.value = (0.25 + 0.42 * introReveal) * (inLyricode ? 0.65 : 1.0);
+    this.dustMat.uniforms.uOpacity.value = Math.min(
+      1.0,
+      (0.28 + 0.44 * introReveal) * particleBoost * (inLyricode ? 0.65 : 1.0),
+    );
     this.dustPoints.rotation.y = audioTime * 0.008 + this.simTime * 0.006;
 
     for (let i = 0; i < this.nebulaMeshes.length; i++) {
@@ -3380,10 +3485,14 @@ export class GalaxyExperience {
     }
     (this.inwardPoints.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
 
-    // Update Cosmic Fireflies orbiting smoothly along the 3 elliptical rings
+    // Update Cosmic Fireflies orbiting smoothly along the 3 elliptical rings (+18% mobile glow boost)
     this.fireflyMat.uniforms.uTime.value = this.simTime;
-    this.fireflyMat.uniforms.uOpacity.value =
-      (0.32 + introReveal * 0.35 + meteorPhase * 0.32 + climaxEnergy * 0.25) * (inLyricode ? 0.5 : 1.0);
+    this.fireflyMat.uniforms.uOpacity.value = Math.min(
+      1.0,
+      (0.36 + introReveal * 0.36 + meteorPhase * 0.32 + climaxEnergy * 0.25) *
+        particleBoost *
+        (inLyricode ? 0.55 : 1.0),
+    );
     const fireflyTighten = 1.0 - climaxEnergy * 0.22;
     for (let i = 0; i < this.fireflies.length; i++) {
       const f = this.fireflies[i];
@@ -3445,11 +3554,14 @@ export class GalaxyExperience {
       this.heartPoints.rotation.y = Math.atan2(this.camera.position.x, this.camera.position.z);
     }
 
-    // Update glowing pink-magenta elliptical orbit guide rings opacity
+    // Update glowing pink-magenta elliptical 3D orbit guide rings opacity (+15% mobile visibility boost)
+    const orbitMobileBoost = this.profile.isMobile ? 1.15 : 1.0;
     for (let i = 0; i < this.orbitGuideMats.length; i++) {
-      const baseOp = i === 0 ? 0.68 : i === 1 ? 0.58 : 0.44;
-      this.orbitGuideMats[i].opacity =
-        baseOp * introReveal * (inFinale ? 0.25 : inLyricode ? 0.35 : 1.0 + climaxEnergy * 0.8);
+      const baseOp = i === 0 ? 0.72 : i === 1 ? 0.62 : 0.48;
+      this.orbitGuideMats[i].opacity = Math.min(
+        0.95,
+        baseOp * orbitMobileBoost * introReveal * (inFinale ? 0.28 : inLyricode ? 0.38 : 1.0 + climaxEnergy * 0.8),
+      );
       const ringScale = 1.0 - climaxEnergy * 0.16;
       this.orbitGuideLines[i].scale.setScalar(ringScale);
     }
@@ -3913,19 +4025,18 @@ export class GalaxyExperience {
         this.lastPerf = now;
         this.simTime += dt;
 
-        // Adaptive DPR downscaler on mobile if sustained frame time exceeds 42ms
+        // Adaptive DPR downscaler on mobile if sustained frame time exceeds 42ms (keeps composer synced & particle sizes bright!)
         if (this.profile.isMobile && !inLyricode && this.adaptiveDprScale > 0.78) {
           if (elapsedMs > 42) {
             this.slowFrameCount++;
             if (this.slowFrameCount >= 28) {
               this.slowFrameCount = 0;
               this.adaptiveDprScale = Math.max(0.75, this.adaptiveDprScale - 0.12);
-              const nextPr = Math.max(0.85, this.profile.maxPixelRatio * this.adaptiveDprScale);
+              const nextPr = Math.max(0.95, this.profile.maxPixelRatio * this.adaptiveDprScale);
               this.renderer.setPixelRatio(nextPr);
-              this.starMat.uniforms.uPixelRatio.value = nextPr;
-              this.dustMat.uniforms.uPixelRatio.value = nextPr;
-              this.fireflyMat.uniforms.uPixelRatio.value = nextPr;
-              this.heartMat.uniforms.uPixelRatio.value = nextPr;
+              if (this.composer) {
+                this.composer.setPixelRatio(Math.min(1.25, nextPr));
+              }
             }
           } else {
             this.slowFrameCount = Math.max(0, this.slowFrameCount - 1);
@@ -3978,6 +4089,7 @@ export class GalaxyExperience {
     this.textures.forEach((t) => t.dispose());
     if (this.envRT) this.envRT.dispose();
     if (this.composer) this.composer.dispose();
+    if (this.composerRT) this.composerRT.dispose();
     this.renderer.dispose();
 
     if (this.renderer.domElement.parentNode === this.container) {
