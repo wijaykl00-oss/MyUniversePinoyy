@@ -7,11 +7,7 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { COUPLE_PHOTOS, TIMELINE } from '../data/assets';
 import {
-  createLeoArtTexture,
   createMoonTexture,
-  createPegasusBodyTexture,
-  createPegasusWingTexture,
-  createPiscesArtTexture,
   createZodiacHeartArtTexture,
 } from './celestialArt';
 import {
@@ -78,6 +74,17 @@ interface OrbitPhotoItem {
   glideAmount: number;
   worldPos: THREE.Vector3;
   customPinnedPos: THREE.Vector3 | null;
+  // Continuous zero-gravity float parameters (4s - 7s randomized cycles per photo)
+  floatSpeedX: number;
+  floatSpeedY: number;
+  floatSpeedRot: number;
+  floatPhaseX: number;
+  floatPhaseY: number;
+  floatPhaseRot: number;
+  floatBlend: number;
+  // Smooth 0.8s replay formation reset interpolation
+  resetStartPos: THREE.Vector3 | null;
+  resetProgress: number;
 }
 
 interface InwardParticle {
@@ -353,16 +360,19 @@ export class GalaxyExperience {
   private wormholeCoreMat!: THREE.ShaderMaterial;
   private backdropMat!: THREE.ShaderMaterial;
 
-  // Deep-space Zodiac Area (Leo ♥ Pisces), Flapping 3D Starlight Pegasus & Real 3D Planets
+  // Deep-space Zodiac Area (Leo ♥ Pisces), Realistic 3D Crystal Pegasus & Real 3D Planets
   private celestialBackdropGroup = new THREE.Group();
+  private leoMesh!: THREE.Mesh;
+  private piscesMesh!: THREE.Mesh;
+  private zodiacHeartMesh!: THREE.Mesh;
   private pegasusGroup = new THREE.Group();
-  private pegasusLeftWing!: THREE.Mesh;
-  private pegasusRightWing!: THREE.Mesh;
+  private pegasusMat!: THREE.ShaderMaterial;
   private pegasusTrailPoints!: THREE.Points;
   private pegasusTrailPositions!: Float32Array;
   private saturnGroup = new THREE.Group();
   private gasPlanetMesh!: THREE.Mesh;
   private moonMesh!: THREE.Mesh;
+  private prevAudioTime = 0;
 
   // Interactive 3D Exploration: OrbitControls + Click-to-Visit Fly-To + W/A/S/D Free Roam
   private controls!: OrbitControls;
@@ -1503,47 +1513,144 @@ export class GalaxyExperience {
     };
 
     // =========================================================================
-    // 1. ARTISTIC ZODIAC SANCTUARY: LEO (Left) ♥ LOVE (Center) ♥ PISCES (Right)
-    // Placed in a dedicated cosmic region at (0, 14, -56) — visitable 360°!
+    // 1. REALISTIC 3D CELESTIAL ZODIAC SANCTUARY: LEO (Left) ♥ LOVE (Center) ♥ PISCES (Right)
+    // Uses the user's realistic 3D celestial creature assets with clean black-key alpha & violet glow!
     // =========================================================================
     const zodiacCenter = new THREE.Vector3(0, 14, -56);
     const zodiacGroup = new THREE.Group();
     zodiacGroup.position.copy(zodiacCenter);
 
     const artPlaneGeo = new THREE.PlaneGeometry(1, 1);
-    this.geometries.push(artPlaneGeo);
+    const pegasusPlaneGeo = new THREE.PlaneGeometry(1, 1, 16, 12);
+    this.geometries.push(artPlaneGeo, pegasusPlaneGeo);
 
-    const leoTex = createLeoArtTexture(this.profile.isMobile ? 384 : 512);
-    const heartTex = createZodiacHeartArtTexture(this.profile.isMobile ? 384 : 512);
-    const piscesTex = createPiscesArtTexture(this.profile.isMobile ? 384 : 512);
-    this.textures.push(leoTex, heartTex, piscesTex);
+    const maxCreatureDim = this.profile.isLowEnd ? 512 : this.profile.isMobile ? 640 : 1024;
+    const maxAniso = Math.min(this.profile.isMobile ? 2 : 6, this.renderer.capabilities.getMaxAnisotropy());
 
-    const makeArtMat = (tex: THREE.CanvasTexture, opacity = 0.94) => {
-      const m = new THREE.MeshBasicMaterial({
-        map: tex,
+    // Helper: creates a seamless black-key transparent ShaderMaterial for realistic 3D celestial PNG/JPG assets
+    const createCelestialCreatureMat = (
+      src: string,
+      glowHex: number,
+      enableWingFlutter = false,
+    ): THREE.ShaderMaterial => {
+      const mat = new THREE.ShaderMaterial({
+        uniforms: {
+          uMap: { value: null },
+          uHasMap: { value: 0 },
+          uTime: { value: 0 },
+          uGlowColor: { value: new THREE.Color(glowHex) },
+          uFlutter: { value: enableWingFlutter ? 1.0 : 0.0 },
+        },
+        vertexShader: `
+          uniform float uTime;
+          uniform float uFlutter;
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            vec3 pos = position;
+            // Subtle 3D wing-flutter displacement on Pegasus wings
+            if (uFlutter > 0.5) {
+              float distX = abs(uv.x - 0.5);
+              float wingMask = smoothstep(0.14, 0.44, distX) * smoothstep(0.38, 0.72, uv.y);
+              pos.z += sin(uTime * 3.6 + distX * 3.2) * wingMask * 0.14;
+              pos.y += cos(uTime * 3.6) * wingMask * 0.025;
+            }
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(pos, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform sampler2D uMap;
+          uniform float uHasMap;
+          uniform vec3 uGlowColor;
+          varying vec2 vUv;
+          void main() {
+            if (uHasMap < 0.5) discard;
+            vec3 raw = texture2D(uMap, vUv).rgb;
+            // Convert linear sample back to perceptual luminance for crisp black-background removal
+            float lum = max(raw.r, max(raw.g, raw.b));
+            float keyAlpha = smoothstep(0.008, 0.095, lum);
+            // Smooth outer square-edge feather so borders never show
+            float edge = max(abs(vUv.x - 0.5), abs(vUv.y - 0.5));
+            float edgeFade = 1.0 - smoothstep(0.44, 0.495, edge);
+            float alpha = keyAlpha * edgeFade;
+            if (alpha < 0.01) discard;
+
+            // Keep realistic 3D anatomy & vivid colors with subtle celestial violet-pink rim aura
+            vec3 col = raw * 1.12 + uGlowColor * (1.0 - smoothstep(0.05, 0.35, lum)) * 0.16;
+            ${this.composer ? 'col = min(col, vec3(0.92));' : ''}
+            gl_FragColor = vec4(col, alpha);
+            ${this.composer ? '' : '#include <colorspace_fragment>'}
+          }
+        `,
+        transparent: true,
+        depthWrite: false,
+        toneMapped: false,
+        side: THREE.DoubleSide,
+      });
+      this.materials.push(mat);
+
+      const img = new Image();
+      img.decoding = 'async';
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        if (this.disposed) return;
+        const tex = createResizedPhotoTexture(img, maxCreatureDim, maxAniso);
+        this.textures.push(tex);
+        mat.uniforms.uMap.value = tex;
+        mat.uniforms.uHasMap.value = 1;
+      };
+      img.src = src;
+      return mat;
+    };
+
+    const addSoftHaloBehind = (parent: THREE.Object3D, pos: [number, number, number], scale: number, hex: number, opacity = 0.28) => {
+      const hMat = new THREE.SpriteMaterial({
+        map: glowTex,
+        color: hex,
         transparent: true,
         opacity,
         depthWrite: false,
-        side: THREE.DoubleSide,
         blending: THREE.AdditiveBlending,
       });
-      this.materials.push(m);
-      return m;
+      this.materials.push(hMat);
+      const sp = new THREE.Sprite(hMat);
+      sp.position.set(pos[0], pos[1], pos[2]);
+      sp.scale.setScalar(scale);
+      parent.add(sp);
     };
 
-    const leoMesh = new THREE.Mesh(artPlaneGeo, makeArtMat(leoTex, 0.95));
-    leoMesh.position.set(-16.5, -0.5, 2.2);
-    leoMesh.scale.set(20, 20, 1);
-    leoMesh.rotation.y = 0.14;
+    const heartTex = createZodiacHeartArtTexture(this.profile.isMobile ? 384 : 512);
+    this.textures.push(heartTex);
+    const heartArtMat = new THREE.MeshBasicMaterial({
+      map: heartTex,
+      transparent: true,
+      opacity: 0.94,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    });
+    this.materials.push(heartArtMat);
 
-    const zHeartMesh = new THREE.Mesh(artPlaneGeo, makeArtMat(heartTex, 0.96));
-    zHeartMesh.position.set(0, 1.2, 0);
-    zHeartMesh.scale.set(16, 16, 1);
+    // Realistic 3D Gold-Violet Lion (Leo) on left
+    const leoMat = createCelestialCreatureMat('/assets/celestial/leo.jpg', 0xc084fc, false);
+    this.leoMesh = new THREE.Mesh(artPlaneGeo, leoMat);
+    this.leoMesh.position.set(-17.5, -0.5, 2.2);
+    this.leoMesh.scale.set(22, 22, 1);
+    this.leoMesh.rotation.y = 0.14;
+    addSoftHaloBehind(zodiacGroup, [-17.5, -0.5, 1.2], 24, 0x9b5de5, 0.24);
 
-    const piscesMesh = new THREE.Mesh(artPlaneGeo, makeArtMat(piscesTex, 0.95));
-    piscesMesh.position.set(16.5, -0.5, 2.2);
-    piscesMesh.scale.set(20, 20, 1);
-    piscesMesh.rotation.y = -0.14;
+    // Glowing Pink-Rose Cosmic Heart at center
+    this.zodiacHeartMesh = new THREE.Mesh(artPlaneGeo, heartArtMat);
+    this.zodiacHeartMesh.position.set(0, 1.2, 0);
+    this.zodiacHeartMesh.scale.set(16, 16, 1);
+
+    // Realistic 3D Bioluminescent Twin Fish (Pisces) on right
+    const piscesMat = createCelestialCreatureMat('/assets/celestial/pisces.jpg', 0x8b5cf6, false);
+    this.piscesMesh = new THREE.Mesh(artPlaneGeo, piscesMat);
+    this.piscesMesh.position.set(17.5, -0.5, 2.2);
+    this.piscesMesh.scale.set(22, 22, 1);
+    this.piscesMesh.rotation.y = -0.14;
+    addSoftHaloBehind(zodiacGroup, [17.5, -0.5, 1.2], 24, 0x7c5cff, 0.24);
 
     // Flowing cosmic stardust stream bridging Leo -> Heart -> Pisces
     const streamCount = this.profile.isMobile ? 48 : 96;
@@ -1574,11 +1681,11 @@ export class GalaxyExperience {
     });
     this.materials.push(streamMat);
 
-    zodiacGroup.add(leoMesh, zHeartMesh, piscesMesh, new THREE.Points(streamGeo, streamMat));
+    zodiacGroup.add(this.leoMesh, this.zodiacHeartMesh, this.piscesMesh, new THREE.Points(streamGeo, streamMat));
     this.celestialBackdropGroup.add(zodiacGroup);
 
     registerVisitable(
-      new THREE.BoxGeometry(46, 20, 8),
+      new THREE.BoxGeometry(48, 22, 8),
       zodiacCenter,
       new THREE.Vector3(0, 0.5, 0),
       new THREE.Vector3(0, 2, 34),
@@ -1586,27 +1693,13 @@ export class GalaxyExperience {
     );
 
     // =========================================================================
-    // 2. ARTISTIC FLYING 3D PEGASUS (Crisp glowing winged horse + flapping wings!)
+    // 2. REALISTIC 3D CRYSTAL WINGED PEGASUS (with subtle 3D wing flutter & stardust trail)
     // =========================================================================
-    const pegBodyTex = createPegasusBodyTexture(this.profile.isMobile ? 384 : 512);
-    const pegWingTex = createPegasusWingTexture(256);
-    this.textures.push(pegBodyTex, pegWingTex);
-
-    const pegBodyMesh = new THREE.Mesh(artPlaneGeo, makeArtMat(pegBodyTex, 0.94));
-    pegBodyMesh.scale.set(11.5, 11.5, 1);
+    this.pegasusMat = createCelestialCreatureMat('/assets/celestial/pegasus.jpg', 0x8b5cf6, true);
+    const pegBodyMesh = new THREE.Mesh(pegasusPlaneGeo, this.pegasusMat);
+    pegBodyMesh.scale.set(17.5, 17.5, 1);
     this.pegasusGroup.add(pegBodyMesh);
-
-    const wingPlaneGeo = new THREE.PlaneGeometry(6.8, 6.8);
-    // Offset pivot so wing hinges cleanly at Pegasus shoulder
-    wingPlaneGeo.translate(-2.4, 2.2, 0);
-    this.geometries.push(wingPlaneGeo);
-
-    const wingMat = makeArtMat(pegWingTex, 0.88);
-    this.pegasusLeftWing = new THREE.Mesh(wingPlaneGeo, wingMat);
-    this.pegasusLeftWing.position.set(0.3, 0.5, 0.35);
-    this.pegasusRightWing = new THREE.Mesh(wingPlaneGeo, wingMat);
-    this.pegasusRightWing.position.set(0.3, 0.5, -0.35);
-    this.pegasusGroup.add(this.pegasusLeftWing, this.pegasusRightWing);
+    addSoftHaloBehind(this.pegasusGroup, [0, 0, -0.8], 19, 0x8b5cf6, 0.26);
 
     this.pegasusGroup.position.set(-28, 22, -32);
     this.celestialBackdropGroup.add(this.pegasusGroup);
@@ -1760,6 +1853,27 @@ export class GalaxyExperience {
     }
 
     this.scene.add(this.celestialBackdropGroup);
+  }
+
+  /**
+   * Smoothly resets all user-dragged / displaced photos back to their original orbital formation
+   * over 0.8s (cubic-bezier ease-out) whenever the song is replayed from 0:00!
+   */
+  public resetPhotoFormation(): void {
+    if (this.draggingPhotoIdx !== null) {
+      this.draggingPhotoIdx = null;
+      this.controls.enabled = true;
+    }
+    this.freeExploreMode = false;
+    this.isFlyingToTarget = false;
+
+    for (let i = 0; i < this.photoItems.length; i++) {
+      const item = this.photoItems[i];
+      item.resetStartPos = item.worldPos.clone();
+      item.resetProgress = 0;
+      item.customPinnedPos = null;
+      item.floatBlend = 0;
+    }
   }
 
   /**
@@ -2072,6 +2186,16 @@ export class GalaxyExperience {
         glideAmount: 0,
         worldPos: new THREE.Vector3(),
         customPinnedPos: null,
+        // Randomized 4s - 7s zero-gravity float periods per photo so they drift organically out of sync
+        floatSpeedX: (Math.PI * 2) / (4.1 + ((index * 1.37) % 2.9)),
+        floatSpeedY: (Math.PI * 2) / (4.4 + ((index * 1.91) % 2.6)),
+        floatSpeedRot: (Math.PI * 2) / (4.6 + ((index * 1.13) % 2.4)),
+        floatPhaseX: index * 1.7,
+        floatPhaseY: index * 2.3 + 0.8,
+        floatPhaseRot: index * 1.1 + 0.4,
+        floatBlend: 0,
+        resetStartPos: null,
+        resetProgress: 1,
       };
 
       this.applyPhotoAspect(item, item.aspect);
@@ -2786,12 +2910,21 @@ export class GalaxyExperience {
 
     const state = this.getState();
     const tapTolerance = e.pointerType === 'touch' ? 14 : 8;
-    const wasPhotoDrag = this.draggingPhotoIdx !== null && this.dragMoved >= tapTolerance;
-    if (this.draggingPhotoIdx !== null) {
+    const draggedIdx = this.draggingPhotoIdx;
+    const wasPhotoDrag = draggedIdx !== null && this.dragMoved >= tapTolerance;
+    if (draggedIdx !== null) {
       this.controls.enabled = true;
     }
     this.draggingPhotoIdx = null;
-    if (wasPhotoDrag) {
+    if (wasPhotoDrag && draggedIdx !== null) {
+      // Resume smooth zero-gravity floating seamlessly from the newly dropped coordinate (zero jump!)
+      const item = this.photoItems[draggedIdx];
+      if (item) {
+        item.floatPhaseX = -this.simTime * item.floatSpeedX;
+        item.floatPhaseY = Math.PI * 0.5 - this.simTime * item.floatSpeedY;
+        item.floatPhaseRot = -this.simTime * item.floatSpeedRot;
+        item.floatBlend = 0;
+      }
       this.isDragging = false;
       this.renderer.domElement.style.cursor = 'grab';
       return;
@@ -2880,6 +3013,12 @@ export class GalaxyExperience {
   private updateScene(dt: number): void {
     const state = this.getState();
     const audioTime = Math.max(0, state.audioTime);
+
+    // Auto-detect song replay back to 0:00 -> smoothly glide all dragged photos back to orbit formation!
+    if (this.prevAudioTime >= TIMELINE.FINALE_START - 1.0 && audioTime < 2.0) {
+      this.resetPhotoFormation();
+    }
+    this.prevAudioTime = audioTime;
 
     // Smooth pointer parallax
     this.smoothPointerX = THREE.MathUtils.damp(this.smoothPointerX, this.pointerX, 3.2, dt);
@@ -3010,23 +3149,30 @@ export class GalaxyExperience {
     this.wormholeGroup.rotation.y = camAzim;
     this.backdropMat.uniforms.uTime.value = this.simTime;
 
-    // Animate Flying 3D Starlight Pegasus (flapping feathered wings + graceful glide + shimmering trail)
-    const flap = Math.sin(this.simTime * 4.4);
-    this.pegasusLeftWing.rotation.y = 0.25 + flap * 0.52;
-    this.pegasusRightWing.rotation.y = -0.25 - flap * 0.52;
-    const pegX = -28 + Math.sin(this.simTime * 0.22) * 4.2;
-    const pegY = 22 + Math.cos(this.simTime * 0.5) * 1.4;
+    // Animate Realistic 3D Crystal Pegasus (subtle 3D wing flutter + graceful glide + shimmering trail)
+    this.pegasusMat.uniforms.uTime.value = this.simTime;
+    const pegX = -28 + Math.sin(this.simTime * 0.22) * 3.8;
+    const pegY = 22 + Math.cos(this.simTime * 0.52) * 1.3;
     this.pegasusGroup.position.set(pegX, pegY, -32);
-    this.pegasusGroup.rotation.z = Math.cos(this.simTime * 0.5) * 0.08;
+    this.pegasusGroup.rotation.z = Math.cos(this.simTime * 0.52) * 0.055;
     const trailN = this.pegasusTrailPositions.length / 3;
     for (let i = 0; i < trailN; i++) {
       const frac = i / trailN;
-      this.pegasusTrailPositions[i * 3] = pegX - 2.0 - frac * 16.0;
+      this.pegasusTrailPositions[i * 3] = pegX - 4.2 - frac * 16.0;
       this.pegasusTrailPositions[i * 3 + 1] =
-        pegY - Math.sin(frac * 3.2 - this.simTime * 1.4) * 1.5 - frac * 1.6;
+        pegY - Math.sin(frac * 3.2 - this.simTime * 1.4) * 1.4 - frac * 1.5;
       this.pegasusTrailPositions[i * 3 + 2] = -32;
     }
     (this.pegasusTrailPoints.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+
+    // Micro zero-gravity floating on Realistic 3D Leo, Pisces & Zodiac Heart
+    this.leoMesh.position.y = -0.5 + Math.sin(this.simTime * 0.85) * 0.55;
+    this.leoMesh.rotation.z = Math.sin(this.simTime * 0.55) * 0.025;
+    this.piscesMesh.position.y = -0.5 + Math.cos(this.simTime * 0.78 + 1.1) * 0.55;
+    this.piscesMesh.rotation.z = Math.sin(this.simTime * 0.48 + 0.7) * 0.04;
+    this.zodiacHeartMesh.position.y = 1.2 + Math.sin(this.simTime * 1.05 + 0.4) * 0.45;
+    const hScale = 16 * (1 + Math.sin(this.simTime * 1.4) * 0.028);
+    this.zodiacHeartMesh.scale.set(hScale, hScale, 1);
 
     // Slow axial rotation of real 3D Saturn, Gas Planet & Cratered Moon
     this.saturnGroup.rotation.y = this.simTime * 0.08;
@@ -3260,32 +3406,71 @@ export class GalaxyExperience {
         }
       }
 
-      // If user dragged this photo freely during Finale (4:33), keep it PERMANENTLY at its dropped position!
-      if (item.customPinnedPos) {
-        item.worldPos.lerp(item.customPinnedPos, Math.min(1, dt * 16));
+      // Compute target orbit / finale position first into _v4
+      if (gatherP > 0.001) {
+        const yNorm = 1 - ((i + 0.5) / totalPhotos) * 2;
+        const latR = Math.sqrt(Math.max(0, 1 - yNorm * yNorm));
+        const theta = i * goldenAngle + sphereSlowSpin;
+        const breathe = 1 + Math.sin(this.simTime * 1.0 + i * 0.7) * 0.015;
+        const rSph = sphereRadius * breathe;
+
+        const gx = Math.cos(theta) * latR * rSph;
+        const gy = yNorm * rSph;
+        const gz = Math.sin(theta) * latR * rSph;
+
+        const fx = THREE.MathUtils.lerp(_v1.x, gx, gatherP);
+        const fy = THREE.MathUtils.lerp(_v1.y, gy, gatherP);
+        const fz = THREE.MathUtils.lerp(_v1.z, gz, gatherP);
+        const len = Math.hypot(fx, fy, fz) || 1;
+        const targetLen = THREE.MathUtils.lerp(curRx, rSph, gatherP) + Math.sin(gatherP * Math.PI) * 1.8;
+        const scaleR = targetLen / len;
+
+        _v4.set(fx * scaleR, fy * scaleR, fz * scaleR);
       } else {
-        if (gatherP > 0.001) {
-          const yNorm = 1 - ((i + 0.5) / totalPhotos) * 2;
-          const latR = Math.sqrt(Math.max(0, 1 - yNorm * yNorm));
-          const theta = i * goldenAngle + sphereSlowSpin;
-          const breathe = 1 + Math.sin(this.simTime * 1.0 + i * 0.7) * 0.015;
-          const rSph = sphereRadius * breathe;
+        _v4.copy(_v1);
+      }
 
-          const gx = Math.cos(theta) * latR * rSph;
-          const gy = yNorm * rSph;
-          const gz = Math.sin(theta) * latR * rSph;
+      const isBeingDragged = this.draggingPhotoIdx === i;
 
-          const fx = THREE.MathUtils.lerp(_v1.x, gx, gatherP);
-          const fy = THREE.MathUtils.lerp(_v1.y, gy, gatherP);
-          const fz = THREE.MathUtils.lerp(_v1.z, gz, gatherP);
-          const len = Math.hypot(fx, fy, fz) || 1;
-          const targetLen = THREE.MathUtils.lerp(curRx, rSph, gatherP) + Math.sin(gatherP * Math.PI) * 1.8;
-          const scaleR = targetLen / len;
-
-          item.worldPos.set(fx * scaleR, fy * scaleR, fz * scaleR);
-        } else {
-          item.worldPos.copy(_v1);
+      // 1) Smooth 0.8s cubic-bezier ease-out glide back to original orbit on Replay
+      if (item.resetStartPos && item.resetProgress < 1) {
+        item.resetProgress = Math.min(1, item.resetProgress + dt / 0.82);
+        // Smooth cubic-bezier(0.25, 1, 0.5, 1)-like fast-out / gentle-settle curve
+        const ease = 1 - Math.pow(1 - item.resetProgress, 3.6);
+        item.worldPos.lerpVectors(item.resetStartPos, _v4, ease);
+        if (item.resetProgress >= 1) {
+          item.resetStartPos = null;
         }
+      } else if (item.customPinnedPos) {
+        // 2) Permanently pinned at user-dragged spot (paused float during drag; zero-gravity float after drop!)
+        if (isBeingDragged) {
+          item.floatBlend = 0;
+          item.worldPos.lerp(item.customPinnedPos, Math.min(1, dt * 22));
+        } else {
+          item.floatBlend = THREE.MathUtils.damp(item.floatBlend, 1.0, 2.6, dt);
+          const floatX = Math.sin(this.simTime * item.floatSpeedX + item.floatPhaseX) * 0.34 * item.floatBlend;
+          const floatY = Math.cos(this.simTime * item.floatSpeedY + item.floatPhaseY) * 0.34 * item.floatBlend;
+          _v2.set(
+            item.customPinnedPos.x + floatX,
+            item.customPinnedPos.y + floatY,
+            item.customPinnedPos.z,
+          );
+          item.worldPos.lerp(_v2, Math.min(1, dt * 12));
+        }
+      } else if (inFinale) {
+        // 3) Finale un-dragged photos also gently float in zero gravity around their sphere anchor
+        if (isBeingDragged) {
+          item.floatBlend = 0;
+          item.worldPos.copy(_v4);
+        } else {
+          item.floatBlend = THREE.MathUtils.damp(item.floatBlend, 1.0, 2.2, dt);
+          const floatX = Math.sin(this.simTime * item.floatSpeedX + item.floatPhaseX) * 0.3 * item.floatBlend;
+          const floatY = Math.cos(this.simTime * item.floatSpeedY + item.floatPhaseY) * 0.3 * item.floatBlend;
+          item.worldPos.set(_v4.x + floatX, _v4.y + floatY, _v4.z);
+        }
+      } else {
+        item.floatBlend = 0;
+        item.worldPos.copy(_v4);
       }
 
       item.group.position.copy(item.worldPos);
@@ -3309,11 +3494,14 @@ export class GalaxyExperience {
           : 1.0 + item.focusAmount * 0.22;
       item.group.scale.setScalar(baseScale);
 
-      // CAMERA-FACING (Billboard) orientation with elegant subtle tilt so EVERY photo face is ALWAYS clearly visible (never edge-on!)
+      // CAMERA-FACING (Billboard) orientation + continuous zero-gravity micro-rotation (±3deg) when floating!
       _dummyMat.lookAt(this.camera.position, item.worldPos, _upVec);
       _dummyQuat.setFromRotationMatrix(_dummyMat);
       item.group.quaternion.copy(_dummyQuat);
-      if (!inFinale && item.focusAmount < 0.8) {
+      if (inFinale && this.draggingPhotoIdx !== i && item.floatBlend > 0.01) {
+        const floatRot = Math.sin(this.simTime * item.floatSpeedRot + item.floatPhaseRot) * 0.052 * item.floatBlend;
+        item.group.rotateZ(floatRot);
+      } else if (!inFinale && item.focusAmount < 0.8) {
         const gentleRoll = Math.sin(item.baseAngle * 2.0 + this.simTime * 0.35) * 0.055 * (1 - item.focusAmount);
         item.group.rotateZ(gentleRoll);
       }

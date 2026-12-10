@@ -188,6 +188,8 @@ export default function App() {
       if (liveTimeRef.current >= maxDur - 0.15) {
         liveTimeRef.current = 0;
         setUiTime(0);
+        transitionPulseFiredRef.current = false;
+        galaxyEngineRef.current?.resetPhotoFormation();
       }
       void startPlayback();
     }
@@ -205,8 +207,12 @@ export default function App() {
   const handleSeek = useCallback((nextTime: number) => {
     const maxDur = liveDurationRef.current > 0 ? liveDurationRef.current : 273.37;
     const clamped = Math.max(0, Math.min(maxDur, nextTime));
+    const wasInFinale = liveTimeRef.current >= TIMELINE.FINALE_START - 1;
     liveTimeRef.current = clamped;
     setUiTime(clamped);
+    if (clamped < 1.5 && wasInFinale) {
+      galaxyEngineRef.current?.resetPhotoFormation();
+    }
     const audio = audioRef.current;
     if (audio && audio.readyState >= 1) {
       try {
@@ -229,17 +235,13 @@ export default function App() {
     setShowFlowers(false);
   }, []);
 
-  const handleRestartToFlowers = useCallback(() => {
-    pausePlayback();
+  const handleReplayFromStart = useCallback(() => {
     liveTimeRef.current = 0;
     setUiTime(0);
     portalRequestedRef.current = false;
     transitionPulseFiredRef.current = false;
     setSelectedPhotoIndex(null);
-    setNeonPulseBoost(false);
-    enteredRef.current = false;
-    setHasEntered(false);
-    setShowFlowers(true);
+    galaxyEngineRef.current?.resetPhotoFormation();
     const audio = audioRef.current;
     if (audio && audio.readyState >= 1) {
       try {
@@ -248,7 +250,8 @@ export default function App() {
         // ignore
       }
     }
-  }, [pausePlayback]);
+    void startPlayback();
+  }, [startPlayback]);
 
   const boostTimerRef = useRef<number | null>(null);
   const handleBlackHoleClick = useCallback(() => {
@@ -402,33 +405,33 @@ export default function App() {
         />
       )}
 
-      {/* Bright, Elegant Luminous Frosted-Glass "MyPinoyyy" Signature */}
+      {/* Pure Neobrutalism "mypinoyy" Signature Badge */}
       {showMyPinoyyy && (
         <div
           className="fixed left-1/2 -translate-x-1/2 z-30 pointer-events-none"
           style={{ top: 'max(0.95rem, env(safe-area-inset-top))' }}
         >
-          <div
-            className="px-6 py-2 sm:px-9 sm:py-2.5 rounded-full backdrop-blur-md transition-transform duration-300 ease-out"
-            style={{
-              background:
-                'linear-gradient(135deg, rgba(255, 255, 255, 0.22) 0%, rgba(206, 174, 255, 0.26) 52%, rgba(246, 174, 224, 0.24) 100%)',
-              border: '1.5px solid rgba(255, 242, 255, 0.58)',
-              boxShadow: neonPulseBoost
-                ? '0 10px 30px rgba(154, 108, 255, 0.45), 0 0 28px rgba(246, 174, 224, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.5)'
-                : '0 8px 24px rgba(24, 12, 58, 0.42), 0 0 22px rgba(206, 174, 255, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.45)',
-              transform: neonPulseBoost ? 'scale(1.06)' : 'scale(1)',
-            }}
-          >
-            <span
-              className="block font-display italic font-semibold text-[1.45rem] sm:text-[1.95rem] tracking-[0.06em] text-white whitespace-nowrap leading-none"
+          <div className="flex justify-center">
+            <div
+              className="px-5 py-1.5 sm:px-7 sm:py-2 rounded-md transition-transform duration-200 ease-out"
               style={{
-                textShadow:
-                  '0 1px 10px rgba(255, 255, 255, 0.55), 0 0 20px rgba(244, 168, 222, 0.65), 0 2px 12px rgba(48, 20, 96, 0.55)',
+                backgroundColor: '#ff5ec4',
+                border: '3px solid #000000',
+                boxShadow: neonPulseBoost
+                  ? '7px 7px 0px #000000'
+                  : '5px 5px 0px #000000',
+                transform: neonPulseBoost
+                  ? 'rotate(-1.5deg) scale(1.06)'
+                  : 'rotate(-1.5deg) scale(1)',
               }}
             >
-              MyPinoyyy
-            </span>
+              <span
+                className="block font-black text-[1.25rem] sm:text-[1.75rem] tracking-[-0.02em] text-black whitespace-nowrap leading-none"
+                style={{ fontFamily: 'var(--font-sans)' }}
+              >
+                mypinoyy
+              </span>
+            </div>
           </div>
           <div className="mt-1.5 flex justify-center">
             <span
@@ -490,7 +493,7 @@ export default function App() {
           onTogglePlay={togglePlay}
           onToggleMute={toggleMute}
           onSeek={handleSeek}
-          onRestart={handleRestartToFlowers}
+          onRestart={handleReplayFromStart}
           onToggleCollapse={() => setDockCollapsed((c) => !c)}
         />
       )}
