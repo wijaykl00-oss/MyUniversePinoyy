@@ -19,21 +19,44 @@ export interface GalaxyStateSnapshot {
   isModalOpen?: boolean;
 }
 
+interface OrbitLayerConfig {
+  rx: number;
+  rz: number;
+  speed: number;
+  tiltX: number;
+  tiltZ: number;
+  yAmp: number;
+  scale: number;
+}
+
+const ORBIT_LAYERS: OrbitLayerConfig[] = [
+  { rx: 11.8, rz: 9.4, speed: 0.082, tiltX: 0.14, tiltZ: -0.09, yAmp: 0.45, scale: 0.94 },
+  { rx: 16.6, rz: 13.2, speed: 0.056, tiltX: -0.09, tiltZ: 0.11, yAmp: 0.65, scale: 1.04 },
+  { rx: 21.8, rz: 17.4, speed: 0.036, tiltX: 0.07, tiltZ: 0.06, yAmp: 0.8, scale: 1.12 },
+];
+
 interface OrbitPhotoItem {
   id: number;
+  layerIndex: number;
   group: THREE.Group;
   photoMesh: THREE.Mesh;
   backMesh: THREE.Mesh;
   frameBars: THREE.Mesh[];
   haloMesh: THREE.Mesh;
   haloMat: THREE.ShaderMaterial;
-  photoMat: THREE.MeshBasicMaterial;
+  photoMat: THREE.ShaderMaterial;
   baseAngle: number;
-  orbitRadius: number;
+  rx: number;
+  rz: number;
+  angularSpeed: number;
+  tiltX: number;
+  tiltZ: number;
   yAmp: number;
   yPhase: number;
+  layerScale: number;
   aspect: number;
   focusAmount: number;
+  glideAmount: number;
   worldPos: THREE.Vector3;
 }
 
@@ -45,10 +68,31 @@ interface InwardParticle {
   baseRadius: number;
 }
 
+interface FireflyParticle {
+  layerIndex: number;
+  angle: number;
+  radiusOffset: number;
+  yOffset: number;
+  speed: number;
+  phase: number;
+}
+
+interface MeteorItem {
+  mesh: THREE.Mesh;
+  mat: THREE.ShaderMaterial;
+  startPos: THREE.Vector3;
+  dir: THREE.Vector3;
+  length: number;
+  speed: number;
+  cycleOffset: number;
+  cyclePeriod: number;
+}
+
 // Module-scope reusable math objects (Zero GC inside render loop)
 const _v1 = new THREE.Vector3();
 const _v2 = new THREE.Vector3();
 const _v3 = new THREE.Vector3();
+const _v4 = new THREE.Vector3();
 const _targetCamPos = new THREE.Vector3();
 const _targetLookAt = new THREE.Vector3();
 const _currentLookAt = new THREE.Vector3(0, 0, 0);
@@ -62,7 +106,6 @@ const _upVec = new THREE.Vector3(0, 1, 0);
 const _dummyQuat = new THREE.Quaternion();
 const _camFaceQuat = new THREE.Quaternion();
 const _dummyMat = new THREE.Matrix4();
-const _ringObj = new THREE.Object3D();
 
 function clamp01(x: number): number {
   return Math.max(0, Math.min(1, x));
@@ -71,6 +114,36 @@ function clamp01(x: number): number {
 function smoothstep(x: number): number {
   const c = clamp01(x);
   return c * c * (3 - 2 * c);
+}
+
+/**
+ * Evaluates a point on a tilted 3D elliptical orbit around the origin.
+ */
+function evalEllipticalOrbit(
+  angle: number,
+  rx: number,
+  rz: number,
+  tiltX: number,
+  tiltZ: number,
+  yBob: number,
+  out: THREE.Vector3,
+): THREE.Vector3 {
+  const x0 = Math.cos(angle) * rx;
+  const z0 = Math.sin(angle) * rz;
+  const y0 = yBob;
+
+  // Apply X tilt then Z tilt (cheap trig, zero matrix allocation)
+  const cosX = Math.cos(tiltX);
+  const sinX = Math.sin(tiltX);
+  const y1 = y0 * cosX - z0 * sinX;
+  const z1 = y0 * sinX + z0 * cosX;
+
+  const cosZ = Math.cos(tiltZ);
+  const sinZ = Math.sin(tiltZ);
+  const x2 = x0 * cosZ - y1 * sinZ;
+  const y2 = x0 * sinZ + y1 * cosZ;
+
+  return out.set(x2, y2, z1);
 }
 
 export class GalaxyExperience {
@@ -87,7 +160,7 @@ export class GalaxyExperience {
   private onBlackHoleClick: () => void;
   private onPhotoClick: (photoIndex: number) => void;
 
-  // Black hole components
+  // Black hole centerpiece
   private blackHoleGroup = new THREE.Group();
   private eventHorizonMat!: THREE.ShaderMaterial;
   private accretionMat!: THREE.ShaderMaterial;
@@ -95,26 +168,42 @@ export class GalaxyExperience {
   private lensingMesh!: THREE.Mesh;
   private pulseRingMesh!: THREE.Mesh;
   private pulseRingMat!: THREE.ShaderMaterial;
+  private gravWaves: Array<{ mesh: THREE.Mesh; mat: THREE.ShaderMaterial; phase: number }> = [];
   private clickProxyMesh!: THREE.Mesh;
 
-  // Space atmosphere
+  // Deep-space cosmic atmosphere
   private starMat!: THREE.ShaderMaterial;
-  private nebulaMeshes: THREE.Mesh[] = [];
+  private dustMat!: THREE.ShaderMaterial;
   private dustPoints!: THREE.Points;
+  private nebulaMeshes: THREE.Mesh[] = [];
   private inwardPoints!: THREE.Points;
   private inwardPositions!: Float32Array;
   private inwardParticles: InwardParticle[] = [];
 
-  // Orbiting couple photos (19 hero framed photos + 684 dense Saturn-ring photos = 703 total clickable photos!)
+  // Cosmic fireflies orbiting along the elliptical paths
+  private fireflyPoints!: THREE.Points;
+  private fireflyPositions!: Float32Array;
+  private fireflyMat!: THREE.ShaderMaterial;
+  private fireflies: FireflyParticle[] = [];
+
+  // Distant shooting stars / meteors (prominent in 00:50 - 01:15)
+  private meteors: MeteorItem[] = [];
+
+  // Abstract cosmic heart stardust constellation (01:15 - 01:43, swirls into climax 01:43 - 01:48)
+  private heartPoints!: THREE.Points;
+  private heartMat!: THREE.ShaderMaterial;
+
+  // 3-layer elliptical photo orbit system (all 19 original couple photos, undistorted)
   private photoOrbitGroup = new THREE.Group();
   private photoItems: OrbitPhotoItem[] = [];
-  private denseRingGroup = new THREE.Group();
-  private denseRingMeshes: THREE.InstancedMesh[] = [];
-  private denseRingMats: THREE.ShaderMaterial[] = [];
-  private denseRingLayouts: Array<{ x: number; y: number; z: number; rx: number; ry: number; rz: number; scale: number }[]> = [];
+  private orbitGuideLines: THREE.LineLoop[] = [];
+  private orbitGuideMats: THREE.LineBasicMaterial[] = [];
+  private tetherLine!: THREE.LineSegments;
+  private tetherPositions!: Float32Array;
+  private tetherMat!: THREE.LineBasicMaterial;
   private clickablePhotos: THREE.Object3D[] = [];
 
-  // Neon Light Beam (Black Hole -> Active Couple Photo in Scene 3)
+  // Luminous light beam (Black Hole -> Active Couple Photo in Scene 3 Lyricode)
   private beamLineMesh!: THREE.Mesh;
   private beamOuterMesh!: THREE.Mesh;
   private beamCoreMat!: THREE.ShaderMaterial;
@@ -134,7 +223,7 @@ export class GalaxyExperience {
   private isHoveringPhoto = false;
   private hoverGlow = 0;
   private clickPulse = 0;
-  private pulseWaveProgress = 1; // 0 -> 1 expanding shockwave
+  private pulseWaveProgress = 1;
   private clickZoomSurge = 0;
 
   // Interactive User Orbit & Zoom offsets (blended smoothly with timeline camera)
@@ -186,13 +275,13 @@ export class GalaxyExperience {
     this.beamSegments = this.profile.isMobile ? 24 : 48;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x020108);
-    this.scene.fog = new THREE.FogExp2(0x020108, 0.0036);
+    this.scene.background = new THREE.Color(0x03020a);
+    this.scene.fog = new THREE.FogExp2(0x03020a, 0.0032);
 
     const w = Math.max(1, container.clientWidth);
     const h = Math.max(1, container.clientHeight);
-    this.camera = new THREE.PerspectiveCamera(w < h ? 56 : 46, w / h, 0.1, 420);
-    this.camera.position.set(0, 22, w < h ? 92 : 78);
+    this.camera = new THREE.PerspectiveCamera(w < h ? 55 : 45, w / h, 0.1, 420);
+    this.camera.position.set(0, 14, w < h ? 62 : 54);
     this.camera.lookAt(0, 0, 0);
 
     this.renderer = new THREE.WebGLRenderer({
@@ -201,7 +290,7 @@ export class GalaxyExperience {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.15;
+    this.renderer.toneMappingExposure = 1.08;
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : this.profile.maxPixelRatio);
     this.renderer.setSize(w, h);
     this.renderer.domElement.style.display = 'block';
@@ -217,24 +306,27 @@ export class GalaxyExperience {
       pmrem.dispose();
     }
 
-    // Soft cosmic lighting for 3D photo frames
-    const hemi = new THREE.HemisphereLight(0xc4b5fd, 0x0b071c, this.profile.isMobile ? 1.45 : 1.15);
+    // Soft realistic deep-space lighting for metallic photo frames
+    const hemi = new THREE.HemisphereLight(0xd8c8ff, 0x0b071c, this.profile.isMobile ? 1.35 : 1.1);
     this.scene.add(hemi);
-    const key = new THREE.DirectionalLight(0xffe4f3, this.profile.isMobile ? 1.65 : 1.45);
+    const key = new THREE.DirectionalLight(0xf6e8ff, this.profile.isMobile ? 1.45 : 1.3);
     key.position.set(16, 22, 18);
     this.scene.add(key);
-    const coreLight = new THREE.PointLight(0x9e6cff, 3.2, 48, 1.5);
+    const coreLight = new THREE.PointLight(0x8e6bff, 2.6, 46, 1.6);
     coreLight.position.set(0, 0, 0);
     this.scene.add(coreLight);
 
     const glowTex = createSoftGlowTexture(this.profile.isMobile ? 96 : 128);
     this.textures.push(glowTex);
 
-    this.buildStarfield(glowTex);
+    this.buildStarfieldAndDust(glowTex);
     this.buildNebulaClouds();
     this.buildBlackHole();
     this.buildInwardAccretionStream(glowTex);
     this.buildCouplePhotoOrbit();
+    this.buildCosmicFireflies(glowTex);
+    this.buildMeteors();
+    this.buildAbstractCosmicHeart(glowTex);
     this.buildNeonLightBeam(glowTex);
 
     if (!this.isSoftwareGl) {
@@ -267,8 +359,9 @@ export class GalaxyExperience {
     this.tick();
   }
 
-  private buildStarfield(glowTex: THREE.CanvasTexture): void {
-    const count = this.profile.isLowEnd ? 1400 : this.profile.isMobile ? 2100 : 4200;
+  private buildStarfieldAndDust(glowTex: THREE.CanvasTexture): void {
+    // 1. Natural twinkling deep-space stars
+    const count = this.profile.isLowEnd ? 1500 : this.profile.isMobile ? 2200 : 4200;
     const positions = new Float32Array(count * 3);
     const sizes = new Float32Array(count);
     const phases = new Float32Array(count);
@@ -276,25 +369,24 @@ export class GalaxyExperience {
 
     const starPalette = [
       new THREE.Color('#ffffff'),
-      new THREE.Color('#cfe4ff'),
-      new THREE.Color('#e9d5ff'),
-      new THREE.Color('#ffd4ec'),
-      new THREE.Color('#9be8ff'),
+      new THREE.Color('#dbe8ff'),
+      new THREE.Color('#e6d4ff'),
+      new THREE.Color('#f7d6e8'),
+      new THREE.Color('#c8d8ff'),
     ];
 
     for (let i = 0; i < count; i++) {
-      // Distribute stars across deep spherical shell from radius 32 to 230
       const u = Math.random();
       const v = Math.random();
       const theta = u * 2 * Math.PI;
       const phi = Math.acos(2 * v - 1);
-      const r = 34 + Math.pow(Math.random(), 0.72) * 195;
+      const r = 38 + Math.pow(Math.random(), 0.72) * 195;
 
       positions[i * 3] = r * Math.sin(phi) * Math.cos(theta);
-      positions[i * 3 + 1] = r * Math.cos(phi) * (0.65 + Math.random() * 0.45);
+      positions[i * 3 + 1] = r * Math.cos(phi) * (0.68 + Math.random() * 0.42);
       positions[i * 3 + 2] = r * Math.sin(phi) * Math.sin(theta);
 
-      sizes[i] = 1.6 + Math.pow(Math.random(), 2.8) * 11.5;
+      sizes[i] = 1.4 + Math.pow(Math.random(), 3.0) * 10.5;
       phases[i] = Math.random() * Math.PI * 2;
 
       const c = starPalette[i % starPalette.length];
@@ -315,6 +407,7 @@ export class GalaxyExperience {
         uTime: { value: 0 },
         uMap: { value: glowTex },
         uPixelRatio: { value: this.renderer.getPixelRatio() },
+        uOpacity: { value: 1.0 },
       },
       vertexShader: `
         attribute float aSize;
@@ -328,18 +421,21 @@ export class GalaxyExperience {
           vColor = aColor;
           vec4 mv = modelViewMatrix * vec4(position, 1.0);
           gl_Position = projectionMatrix * mv;
-          float dist = max(12.0, -mv.z);
-          gl_PointSize = clamp(aSize * uPixelRatio * (52.0 / dist), 1.2, 26.0);
-          vTwinkle = 0.55 + 0.45 * sin(uTime * (1.1 + fract(aPhase) * 1.4) + aPhase);
+          float dist = max(14.0, -mv.z);
+          gl_PointSize = clamp(aSize * uPixelRatio * (48.0 / dist), 1.1, 22.0);
+          float w1 = sin(uTime * (0.9 + fract(aPhase) * 1.3) + aPhase);
+          float w2 = cos(uTime * 0.45 + aPhase * 2.1);
+          vTwinkle = 0.48 + 0.36 * w1 + 0.16 * w2;
         }
       `,
       fragmentShader: `
         uniform sampler2D uMap;
+        uniform float uOpacity;
         varying vec3 vColor;
         varying float vTwinkle;
         void main() {
           vec4 tex = texture2D(uMap, gl_PointCoord);
-          gl_FragColor = vec4(vColor * (0.9 + 0.35 * vTwinkle), tex.a * vTwinkle);
+          gl_FragColor = vec4(vColor * (0.88 + 0.25 * vTwinkle), tex.a * vTwinkle * uOpacity);
         }
       `,
       transparent: true,
@@ -351,54 +447,107 @@ export class GalaxyExperience {
     const stars = new THREE.Points(geo, this.starMat);
     this.scene.add(stars);
 
-    // Floating close-range cosmic light particles for spatial depth parallax
-    const dustCount = this.profile.isLowEnd ? 220 : this.profile.isMobile ? 340 : 720;
+    // 2. Thousands of volumetric cosmic dust particles with varied sizes & depths (single GPU draw call)
+    const dustCount = this.profile.isLowEnd ? 1100 : this.profile.isMobile ? 1800 : 3200;
     const dustPos = new Float32Array(dustCount * 3);
     const dustCol = new Float32Array(dustCount * 3);
+    const dustSize = new Float32Array(dustCount);
+    const dustPhase = new Float32Array(dustCount);
+
+    const dustPalette = [
+      new THREE.Color('#9a7dff'),
+      new THREE.Color('#5a6ce8'),
+      new THREE.Color('#d8b8ff'),
+      new THREE.Color('#e08ec4'),
+      new THREE.Color('#e8ecff'),
+    ];
+
     for (let i = 0; i < dustCount; i++) {
       const ang = Math.random() * Math.PI * 2;
-      const rad = 6 + Math.random() * 68;
+      const rad = 5.5 + Math.pow(Math.random(), 0.78) * 58;
+      // Concentrate softly near the galactic plane while keeping rich vertical parallax depth
+      const verticalSpread = (Math.random() - 0.5) * (8 + rad * 0.42);
       dustPos[i * 3] = Math.cos(ang) * rad;
-      dustPos[i * 3 + 1] = (Math.random() - 0.5) * 36;
+      dustPos[i * 3 + 1] = verticalSpread;
       dustPos[i * 3 + 2] = Math.sin(ang) * rad;
-      const c = i % 3 === 0 ? new THREE.Color('#ff8ad8') : i % 3 === 1 ? new THREE.Color('#6fe8ff') : new THREE.Color('#c8a8ff');
+
+      dustSize[i] = 1.6 + Math.pow(Math.random(), 2.2) * 7.8;
+      dustPhase[i] = Math.random() * Math.PI * 2;
+
+      const c = dustPalette[i % dustPalette.length];
       dustCol[i * 3] = c.r;
       dustCol[i * 3 + 1] = c.g;
       dustCol[i * 3 + 2] = c.b;
     }
+
     const dustGeo = new THREE.BufferGeometry();
     dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPos, 3));
-    dustGeo.setAttribute('color', new THREE.BufferAttribute(dustCol, 3));
+    dustGeo.setAttribute('aColor', new THREE.BufferAttribute(dustCol, 3));
+    dustGeo.setAttribute('aSize', new THREE.BufferAttribute(dustSize, 1));
+    dustGeo.setAttribute('aPhase', new THREE.BufferAttribute(dustPhase, 1));
     this.geometries.push(dustGeo);
 
-    const dustMat = new THREE.PointsMaterial({
-      size: 0.42,
-      map: glowTex,
-      vertexColors: true,
+    this.dustMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uMap: { value: glowTex },
+        uPixelRatio: { value: this.renderer.getPixelRatio() },
+        uOpacity: { value: 0.55 },
+      },
+      vertexShader: `
+        attribute float aSize;
+        attribute float aPhase;
+        attribute vec3 aColor;
+        uniform float uTime;
+        uniform float uPixelRatio;
+        varying vec3 vColor;
+        varying float vAlpha;
+        void main() {
+          vColor = aColor;
+          vec3 p = position;
+          p.y += sin(uTime * 0.25 + aPhase) * 0.35;
+          vec4 mv = modelViewMatrix * vec4(p, 1.0);
+          gl_Position = projectionMatrix * mv;
+          float dist = max(6.0, -mv.z);
+          gl_PointSize = clamp(aSize * uPixelRatio * (34.0 / dist), 1.0, 14.0);
+          // Subtle depth fade for atmospheric realism
+          float depthFade = smoothstep(88.0, 22.0, dist) * smoothstep(3.5, 9.0, dist);
+          vAlpha = (0.45 + 0.35 * sin(uTime * 0.7 + aPhase)) * depthFade;
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D uMap;
+        uniform float uOpacity;
+        varying vec3 vColor;
+        varying float vAlpha;
+        void main() {
+          vec4 tex = texture2D(uMap, gl_PointCoord);
+          gl_FragColor = vec4(vColor, tex.a * vAlpha * uOpacity);
+        }
+      `,
       transparent: true,
-      opacity: 0.65,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
-    this.materials.push(dustMat);
-    this.dustPoints = new THREE.Points(dustGeo, dustMat);
+    this.materials.push(this.dustMat);
+    this.dustPoints = new THREE.Points(dustGeo, this.dustMat);
     this.scene.add(this.dustPoints);
   }
 
   private buildNebulaClouds(): void {
+    // Rich deep-space romantic palette: deep violet, midnight blue, indigo, subtle rose-pink
     const allNebulae = [
-      { pos: [-38, 16, -68], scale: 120, c1: '#3c1478', c2: '#9a2978', rot: 0.25, seed: 1.3 },
-      { pos: [44, -14, -74], scale: 130, c1: '#0e2466', c2: '#512296', rot: -0.4, seed: 3.7 },
-      { pos: [0, 28, -90], scale: 145, c1: '#1a114d', c2: '#b3348c', rot: 0.8, seed: 5.1 },
-      { pos: [-55, -18, 22], scale: 110, c1: '#132a6b', c2: '#6b228c', rot: 1.2, seed: 7.4 },
-      { pos: [52, 18, 28], scale: 115, c1: '#2a125e', c2: '#1a6b8a', rot: -0.9, seed: 9.2 },
+      { pos: [-38, 15, -66], scale: 126, c1: '#2e1168', c2: '#7a2c70', rot: 0.25, seed: 1.3 },
+      { pos: [44, -14, -72], scale: 136, c1: '#0c1f5c', c2: '#46218a', rot: -0.4, seed: 3.7 },
+      { pos: [0, 26, -88], scale: 150, c1: '#171048', c2: '#8a3478', rot: 0.8, seed: 5.1 },
+      { pos: [-54, -18, 22], scale: 112, c1: '#10245e', c2: '#552180', rot: 1.2, seed: 7.4 },
+      { pos: [52, 18, 28], scale: 118, c1: '#231154', c2: '#1d3c7a', rot: -0.9, seed: 9.2 },
     ];
     const nebulaConfigs = this.profile.isMobile ? allNebulae.slice(0, 3) : allNebulae;
 
     const planeGeo = new THREE.PlaneGeometry(1, 1);
     this.geometries.push(planeGeo);
 
-    // Pre-baked multi-layered organic nebula CanvasTextures (10x faster on mobile GPUs than per-pixel FBM shaders!)
     const texSize = this.profile.isMobile ? 192 : 256;
     for (const cfg of nebulaConfigs) {
       const tex = createNebulaCloudTexture(cfg.c1, cfg.c2, cfg.seed, texSize);
@@ -406,7 +555,7 @@ export class GalaxyExperience {
       const mat = new THREE.MeshBasicMaterial({
         map: tex,
         transparent: true,
-        opacity: 0.42,
+        opacity: 0.36,
         depthWrite: false,
         side: THREE.DoubleSide,
         blending: THREE.AdditiveBlending,
@@ -424,9 +573,12 @@ export class GalaxyExperience {
   }
 
   private buildBlackHole(): void {
-    // 1. Event Horizon Sphere with blazing photon-ring Fresnel rim
+    // Make the Black Hole a commanding, majestic centerpiece
+    this.blackHoleGroup.scale.setScalar(1.16);
+
+    // 1. Event Horizon Sphere with warm pearl-white & royal-violet photon-ring Fresnel rim
     const sphereSegs = this.profile.isMobile ? 36 : 64;
-    const coreGeo = new THREE.SphereGeometry(2.35, sphereSegs, sphereSegs);
+    const coreGeo = new THREE.SphereGeometry(2.4, sphereSegs, sphereSegs);
     this.geometries.push(coreGeo);
 
     this.eventHorizonMat = new THREE.ShaderMaterial({
@@ -454,12 +606,12 @@ export class GalaxyExperience {
         void main() {
           vec3 viewDir = normalize(vViewPos);
           float ndotv = max(0.0, dot(normalize(vNormal), viewDir));
-          float fresnel = pow(1.0 - ndotv, 4.6);
-          float thinRim = pow(1.0 - ndotv, 9.5);
-          vec3 rimColor = mix(vec3(0.55, 0.35, 1.0), vec3(0.35, 0.92, 1.0), uHover * 0.5 + uTransition * 0.6);
-          vec3 hotCore = vec3(1.0, 0.85, 0.98);
-          vec3 col = rimColor * fresnel * (1.5 + uPulse * 2.2 + uHover * 0.6 + uTransition * 1.4)
-                   + hotCore * thinRim * (2.2 + uPulse * 2.5 + uTransition * 1.8);
+          float fresnel = pow(1.0 - ndotv, 4.8);
+          float thinRim = pow(1.0 - ndotv, 10.0);
+          vec3 rimColor = mix(vec3(0.48, 0.30, 0.92), vec3(0.76, 0.62, 1.0), uHover * 0.4 + uTransition * 0.55);
+          vec3 hotCore = vec3(0.98, 0.90, 0.98);
+          vec3 col = rimColor * fresnel * (1.25 + uPulse * 1.6 + uHover * 0.45 + uTransition * 1.2)
+                   + hotCore * thinRim * (1.85 + uPulse * 1.8 + uTransition * 1.5);
           gl_FragColor = vec4(col, 1.0);
         }
       `,
@@ -469,10 +621,10 @@ export class GalaxyExperience {
     coreMesh.renderOrder = 2;
     this.blackHoleGroup.add(coreMesh);
 
-    // 2. Relativistic Swirling Accretion Disk
+    // 2. Relativistic Swirling Accretion Disk (Deep Space Cinematic: pearl white -> soft rose/violet -> midnight indigo)
     const diskGeo = new THREE.RingGeometry(
-      2.48,
-      10.8,
+      2.52,
+      10.6,
       this.profile.isMobile ? 72 : 128,
       this.profile.isMobile ? 16 : 32,
     );
@@ -515,41 +667,37 @@ export class GalaxyExperience {
         }
         void main() {
           float r = length(vPos.xz);
-          float normR = clamp((r - 2.48) / (10.8 - 2.48), 0.0, 1.0);
+          float normR = clamp((r - 2.52) / (10.6 - 2.52), 0.0, 1.0);
           float angle = atan(vPos.z, vPos.x);
 
-          // Keplerian differential orbital swirl (faster near event horizon)
-          float speed = 0.55 + 1.8 / (normR + 0.25);
-          float swirl = angle + uTime * speed * 0.42 + (1.0 - normR) * 5.2;
+          // Smooth Keplerian differential orbital swirl
+          float speed = 0.45 + 1.45 / (normR + 0.28);
+          float swirl = angle + uTime * speed * 0.36 + (1.0 - normR) * 5.0;
 
-          // Multi-band turbulent plasma filaments
-          float f1 = noise(vec2(normR * 12.0 - uTime * 0.35, sin(swirl * 2.0) * 1.8 + cos(swirl * 3.0) * 1.4));
-          float f2 = noise(vec2(normR * 24.0 + uTime * 0.22, cos(swirl * 5.0) * 2.2));
-          float rings = 0.55 + 0.45 * sin(normR * 34.0 - uTime * 1.4 + f1 * 4.5);
-          float plasma = clamp((f1 * 0.58 + f2 * 0.42) * rings * 1.45, 0.0, 1.5);
+          float f1 = noise(vec2(normR * 11.0 - uTime * 0.28, sin(swirl * 2.0) * 1.7 + cos(swirl * 3.0) * 1.3));
+          float f2 = noise(vec2(normR * 22.0 + uTime * 0.18, cos(swirl * 5.0) * 2.0));
+          float rings = 0.58 + 0.42 * sin(normR * 30.0 - uTime * 1.15 + f1 * 4.0);
+          float plasma = clamp((f1 * 0.6 + f2 * 0.4) * rings * 1.32, 0.0, 1.35);
 
-          // Soft inner & outer radial masks
           float innerFade = smoothstep(0.0, 0.06, normR);
-          float outerFade = pow(1.0 - normR, 1.75);
-          float innerPhotonBoost = exp(-normR * 10.5) * 1.85;
+          float outerFade = pow(1.0 - normR, 1.85);
+          float innerPhotonBoost = exp(-normR * 11.0) * 1.55;
+          float doppler = 0.8 + 0.28 * cos(angle + 0.65);
 
-          // Subtle relativistic Doppler brightening on one side
-          float doppler = 0.78 + 0.32 * cos(angle + 0.65);
+          // Refined deep-space cinematic palette (subtle rose-pink + royal violet + midnight blue, no harsh neon)
+          vec3 colHot = vec3(0.98, 0.94, 1.0);
+          vec3 colMid = mix(vec3(0.84, 0.48, 0.78), vec3(0.46, 0.36, 0.92), 0.5 + 0.35 * sin(swirl + normR * 3.5));
+          vec3 colViolet = vec3(0.32, 0.18, 0.72);
+          vec3 colOuter = vec3(0.06, 0.11, 0.36);
 
-          // Romantic cosmic palette: white-pink-cyan hot inner -> glowing violet/magenta -> deep midnight blue outer
-          vec3 colHot = vec3(1.0, 0.92, 0.98);
-          vec3 colPinkCyan = mix(vec3(1.0, 0.42, 0.82), vec3(0.22, 0.86, 1.0), 0.35 + 0.35 * sin(swirl + normR * 4.0) + uTransition * 0.3);
-          vec3 colViolet = vec3(0.45, 0.18, 0.88);
-          vec3 colOuter = vec3(0.08, 0.16, 0.46);
+          vec3 col = mix(colHot, colMid, smoothstep(0.0, 0.28, normR));
+          col = mix(col, colViolet, smoothstep(0.24, 0.64, normR));
+          col = mix(col, colOuter, smoothstep(0.60, 1.0, normR));
 
-          vec3 col = mix(colHot, colPinkCyan, smoothstep(0.0, 0.28, normR));
-          col = mix(col, colViolet, smoothstep(0.24, 0.65, normR));
-          col = mix(col, colOuter, smoothstep(0.62, 1.0, normR));
+          float energy = (plasma * 0.88 + innerPhotonBoost) * innerFade * outerFade * doppler;
+          float boost = 1.0 + uPulse * 0.95 + uHover * 0.22 + uTransition * 0.85;
 
-          float energy = (plasma * 0.95 + innerPhotonBoost) * innerFade * outerFade * doppler;
-          float boost = 1.0 + uPulse * 1.35 + uHover * 0.3 + uTransition * 0.95;
-
-          gl_FragColor = vec4(col * energy * boost * 1.55, clamp(energy * boost, 0.0, 1.0));
+          gl_FragColor = vec4(col * energy * boost * 1.32, clamp(energy * boost * 0.92, 0.0, 0.96));
         }
       `,
       transparent: true,
@@ -559,13 +707,13 @@ export class GalaxyExperience {
     });
     this.materials.push(this.accretionMat);
     const diskMesh = new THREE.Mesh(diskGeo, this.accretionMat);
-    diskMesh.rotation.z = 0.14;
-    diskMesh.rotation.x = 0.22;
+    diskMesh.rotation.z = 0.12;
+    diskMesh.rotation.x = 0.2;
     diskMesh.renderOrder = 3;
     this.blackHoleGroup.add(diskMesh);
 
     // 3. Gravitational Lensing Halo (Bent Upper & Lower Einstein Light Arcs facing camera)
-    const lensGeo = new THREE.PlaneGeometry(16.5, 16.5);
+    const lensGeo = new THREE.PlaneGeometry(16.2, 16.2);
     this.geometries.push(lensGeo);
     this.lensingMat = new THREE.ShaderMaterial({
       uniforms: {
@@ -592,37 +740,29 @@ export class GalaxyExperience {
           float r = length(p);
           float ang = atan(p.y, p.x);
 
-          // Einstein ring radius aligned just outside the event horizon sphere
-          float ringR = 0.305;
+          float ringR = 0.308;
           float distFromRing = abs(r - ringR);
-          float photonRing = exp(-distFromRing * 36.0) * 1.25;
+          float photonRing = exp(-distFromRing * 38.0) * 1.1;
 
-          // Upper & lower gravitationally bent accretion arcs
           float verticalWeight = pow(abs(sin(ang)), 1.5);
-          float bentArc = exp(-abs(r - (ringR + 0.055 * verticalWeight)) * 13.5) * (0.35 + 0.65 * verticalWeight);
+          float bentArc = exp(-abs(r - (ringR + 0.052 * verticalWeight)) * 14.5) * (0.3 + 0.65 * verticalWeight);
+          float outerHalo = exp(-max(0.0, r - ringR) * 4.8) * smoothstep(ringR - 0.03, ringR + 0.03, r) * 0.42;
+          float shimmer = 0.88 + 0.12 * sin(ang * 5.0 - uTime * 1.4) * cos(r * 16.0 - uTime * 0.9);
 
-          // Soft outer cosmic halo
-          float outerHalo = exp(-max(0.0, r - ringR) * 4.4) * smoothstep(ringR - 0.03, ringR + 0.03, r) * 0.52;
+          vec3 colIndigo = vec3(0.32, 0.38, 0.88);
+          vec3 colRose = vec3(0.86, 0.52, 0.78);
+          vec3 colViolet = vec3(0.54, 0.34, 0.92);
 
-          // Subtle shimmering light wisps
-          float shimmer = 0.85 + 0.15 * sin(ang * 6.0 - uTime * 1.8) * cos(r * 18.0 - uTime * 1.1);
+          vec3 col = mix(colViolet, colRose, 0.42 + 0.38 * sin(ang * 2.0 + uTime * 0.35));
+          col = mix(col, colIndigo, 0.35 + uHover * 0.2 + uTransition * 0.25);
+          col = mix(col, vec3(0.98, 0.95, 1.0), clamp(photonRing * 0.72, 0.0, 1.0));
 
-          vec3 colCyan = vec3(0.28, 0.88, 1.0);
-          vec3 colPink = vec3(1.0, 0.45, 0.84);
-          vec3 colViolet = vec3(0.58, 0.32, 1.0);
+          float intensity = (photonRing + bentArc * 0.75 + outerHalo) * shimmer;
+          intensity *= smoothstep(0.245, 0.298, r);
+          intensity *= smoothstep(0.96, 0.65, r);
 
-          vec3 col = mix(colViolet, colPink, 0.5 + 0.5 * sin(ang * 2.0 + uTime * 0.4));
-          col = mix(col, colCyan, 0.35 + uHover * 0.25 + uTransition * 0.4);
-          col = mix(col, vec3(1.0, 0.96, 1.0), clamp(photonRing * 0.75, 0.0, 1.0));
-
-          float intensity = (photonRing + bentArc * 0.85 + outerHalo) * shimmer;
-          // Keep interior of event horizon dark
-          intensity *= smoothstep(0.24, 0.295, r);
-          // Fade out before quad corners
-          intensity *= smoothstep(0.98, 0.65, r);
-
-          float boost = 1.0 + uPulse * 1.45 + uHover * 0.35 + uTransition * 1.15;
-          gl_FragColor = vec4(col * intensity * boost, clamp(intensity * boost, 0.0, 0.95));
+          float boost = 1.0 + uPulse * 1.0 + uHover * 0.25 + uTransition * 0.9;
+          gl_FragColor = vec4(col * intensity * boost * 0.9, clamp(intensity * boost * 0.85, 0.0, 0.9));
         }
       `,
       transparent: true,
@@ -634,8 +774,43 @@ export class GalaxyExperience {
     this.lensingMesh.renderOrder = 4;
     this.blackHoleGroup.add(this.lensingMesh);
 
-    // 4. Gravitational Pulse Shockwave Ring (expands outward on click or 01:48 transition)
-    const pulseGeo = new THREE.RingGeometry(0.82, 1.0, 96);
+    // 4. Subtle Periodic Gravitational Energy Waves / Distortion Ripples around Black Hole
+    const waveGeo = new THREE.RingGeometry(0.94, 1.0, this.profile.isMobile ? 56 : 96);
+    this.geometries.push(waveGeo);
+    const waveCount = this.profile.isMobile ? 2 : 3;
+    for (let i = 0; i < waveCount; i++) {
+      const waveMat = new THREE.ShaderMaterial({
+        uniforms: {
+          uAlpha: { value: 0 },
+        },
+        vertexShader: `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform float uAlpha;
+          varying vec2 vUv;
+          void main() {
+            vec3 col = mix(vec3(0.45, 0.34, 0.88), vec3(0.84, 0.68, 0.96), vUv.x);
+            gl_FragColor = vec4(col, uAlpha);
+          }
+        `,
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+      });
+      this.materials.push(waveMat);
+      const waveMesh = new THREE.Mesh(waveGeo, waveMat);
+      this.blackHoleGroup.add(waveMesh);
+      this.gravWaves.push({ mesh: waveMesh, mat: waveMat, phase: i / waveCount });
+    }
+
+    // 5. Gravitational Pulse Shockwave Ring (click / 01:48 climax transition)
+    const pulseGeo = new THREE.RingGeometry(0.85, 1.0, this.profile.isMobile ? 64 : 96);
     this.geometries.push(pulseGeo);
     this.pulseRingMat = new THREE.ShaderMaterial({
       uniforms: {
@@ -652,8 +827,8 @@ export class GalaxyExperience {
         uniform float uAlpha;
         varying vec2 vUv;
         void main() {
-          vec3 col = mix(vec3(0.25, 0.88, 1.0), vec3(1.0, 0.35, 0.85), vUv.x);
-          gl_FragColor = vec4(col * 1.6, uAlpha);
+          vec3 col = mix(vec3(0.62, 0.50, 1.0), vec3(0.96, 0.72, 0.92), vUv.x);
+          gl_FragColor = vec4(col * 1.25, uAlpha);
         }
       `,
       transparent: true,
@@ -666,7 +841,7 @@ export class GalaxyExperience {
     this.pulseRingMesh.visible = false;
     this.blackHoleGroup.add(this.pulseRingMesh);
 
-    // 5. Generous invisible click proxy sphere for effortless mouse & touch raycasting
+    // 6. Invisible click proxy sphere for effortless mouse & touch raycasting
     const proxyGeo = new THREE.SphereGeometry(4.4, 16, 16);
     this.geometries.push(proxyGeo);
     const proxyMat = new THREE.MeshBasicMaterial({ visible: false });
@@ -678,19 +853,19 @@ export class GalaxyExperience {
   }
 
   private buildInwardAccretionStream(glowTex: THREE.CanvasTexture): void {
-    const count = this.profile.isLowEnd ? 140 : this.profile.isMobile ? 200 : 340;
+    const count = this.profile.isLowEnd ? 150 : this.profile.isMobile ? 220 : 380;
     this.inwardPositions = new Float32Array(count * 3);
     const colors = new Float32Array(count * 3);
 
     for (let i = 0; i < count; i++) {
-      const baseRadius = 4.2 + Math.random() * 14.5;
+      const baseRadius = 4.2 + Math.random() * 15.5;
       const angle = Math.random() * Math.PI * 2;
-      const y = (Math.random() - 0.5) * 3.8;
+      const y = (Math.random() - 0.5) * 3.4;
       this.inwardParticles.push({
         angle,
         radius: baseRadius,
         y,
-        speed: 0.35 + Math.random() * 0.65,
+        speed: 0.32 + Math.random() * 0.58,
         baseRadius,
       });
 
@@ -698,7 +873,12 @@ export class GalaxyExperience {
       this.inwardPositions[i * 3 + 1] = y;
       this.inwardPositions[i * 3 + 2] = Math.sin(angle) * baseRadius;
 
-      const c = i % 3 === 0 ? new THREE.Color('#4ae8ff') : i % 3 === 1 ? new THREE.Color('#ff79d4') : new THREE.Color('#ffffff');
+      const c =
+        i % 3 === 0
+          ? new THREE.Color('#b69cff')
+          : i % 3 === 1
+            ? new THREE.Color('#e698cf')
+            : new THREE.Color('#f4f0ff');
       colors[i * 3] = c.r;
       colors[i * 3 + 1] = c.g;
       colors[i * 3 + 2] = c.b;
@@ -710,11 +890,11 @@ export class GalaxyExperience {
     this.geometries.push(geo);
 
     const mat = new THREE.PointsMaterial({
-      size: 0.34,
+      size: 0.3,
       map: glowTex,
       vertexColors: true,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.62,
       depthWrite: false,
       blending: THREE.AdditiveBlending,
     });
@@ -726,74 +906,128 @@ export class GalaxyExperience {
 
   private buildCouplePhotoOrbit(): void {
     const maxAniso = Math.min(this.profile.isMobile ? 2 : 8, this.renderer.capabilities.getMaxAnisotropy());
-    const total = COUPLE_PHOTOS.length;
-
     const unitPlane = new THREE.PlaneGeometry(1, 1);
     const unitBox = new THREE.BoxGeometry(1, 1, 1);
     this.geometries.push(unitPlane, unitBox);
 
+    // Elegant slim pearl-white & soft-violet glowing frame
     const frameMat = new THREE.MeshStandardMaterial({
-      color: 0xe9dff7,
-      emissive: 0x3b1f5c,
-      emissiveIntensity: 0.35,
-      metalness: 0.82,
-      roughness: 0.24,
+      color: 0xf4efff,
+      emissive: 0x6f4ac7,
+      emissiveIntensity: 0.42,
+      metalness: 0.72,
+      roughness: 0.28,
     });
     this.materials.push(frameMat);
 
-    // Dense circular Saturn ring of glowing photo dots (adapted for mobile GPU smoothness: 361-475 on mobile, 703 on desktop)
-    const INSTANCES_PER_PHOTO = this.profile.isLowEnd ? 18 : this.profile.isMobile ? 24 : 36;
-    const ringCardVertexShader = `
+    // 1. Delicate elliptical orbit guide rings for each of the 3 layers
+    const ringSegs = this.profile.isMobile ? 72 : 120;
+    const guideColors = [0xa88bff, 0x8b6ee0, 0x6d58b8];
+    ORBIT_LAYERS.forEach((layer, li) => {
+      const pts: number[] = [];
+      for (let s = 0; s < ringSegs; s++) {
+        const ang = (s / ringSegs) * Math.PI * 2;
+        evalEllipticalOrbit(ang, layer.rx, layer.rz, layer.tiltX, layer.tiltZ, 0, _v1);
+        pts.push(_v1.x, _v1.y, _v1.z);
+      }
+      const gGeo = new THREE.BufferGeometry();
+      gGeo.setAttribute('position', new THREE.Float32BufferAttribute(pts, 3));
+      this.geometries.push(gGeo);
+
+      const gMat = new THREE.LineBasicMaterial({
+        color: guideColors[li % guideColors.length],
+        transparent: true,
+        opacity: li === 0 ? 0.24 : li === 1 ? 0.19 : 0.14,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      this.materials.push(gMat);
+      this.orbitGuideMats.push(gMat);
+
+      const loop = new THREE.LineLoop(gGeo, gMat);
+      this.scene.add(loop);
+      this.orbitGuideLines.push(loop);
+    });
+
+    // 2. Distribute all 19 original couple photos evenly across the 3 elliptical orbit layers
+    // Layer 0: 6 photos, Layer 1: 7 photos, Layer 2: 6 photos
+    const layerCounts = [6, 7, 6];
+    const layerOffsets = [0.15, 0.58, 0.95];
+
+    const photoVertexShader = `
       varying vec2 vUv;
       void main() {
         vUv = uv;
-        vec4 worldPos = modelMatrix * instanceMatrix * vec4(position, 1.0);
-        gl_Position = projectionMatrix * viewMatrix * worldPos;
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }
     `;
-    const ringCardFragmentShader = `
+    // Crisp undistorted photo shader with subtle atmospheric Depth of Field softening & Lyricode legibility balance
+    const photoFragmentShader = `
       uniform sampler2D uMap;
       uniform float uHasMap;
-      uniform float uOpacity;
+      uniform float uDepthFactor; // 0 = near/in-focus, 1 = far behind black hole (softened)
+      uniform float uFocus;
+      uniform float uLyricodeDim;
       varying vec2 vUv;
       void main() {
-        vec2 edge = min(vUv, 1.0 - vUv);
-        float borderDist = min(edge.x, edge.y);
-        float isBorder = 1.0 - smoothstep(0.032, 0.052, borderDist);
-        vec2 innerUv = clamp((vUv - 0.04) / 0.92, 0.0, 1.0);
-        vec3 photoCol = uHasMap > 0.5
-          ? texture2D(uMap, innerUv).rgb
-          : mix(vec3(0.18, 0.12, 0.34), vec3(0.32, 0.18, 0.48), vUv.y);
-        vec3 borderCol = mix(vec3(0.45, 0.92, 1.0), vec3(1.0, 0.55, 0.88), vUv.x * 0.6 + vUv.y * 0.4);
-        vec3 col = mix(photoCol * 1.05, borderCol * 1.4, isBorder);
-        gl_FragColor = vec4(col, uOpacity);
+        vec3 col = uHasMap > 0.5
+          ? texture2D(uMap, vUv).rgb
+          : mix(vec3(0.14, 0.10, 0.26), vec3(0.24, 0.16, 0.40), vUv.y);
+
+        // Subtle atmospheric depth-of-field veil for distant back-side photos (never distorts photo!)
+        vec3 spaceVeil = vec3(0.11, 0.08, 0.22);
+        float dofMix = uDepthFactor * 0.34 * (1.0 - uFocus * 0.9);
+        col = mix(col, spaceVeil, dofMix);
+
+        // Gentle brightness elevation when spotlighted, soft dimming behind Lyricode text for crisp readability
+        float brightness = mix(1.0 - uDepthFactor * 0.24, 1.08, uFocus) * (1.0 - uLyricodeDim * 0.26);
+        col *= brightness;
+
+        float alpha = mix(0.98 - uDepthFactor * 0.22, 1.0, uFocus);
+        gl_FragColor = vec4(col, alpha);
       }
     `;
 
-    // Deterministic seeded PRNG for lush, evenly distributed Saturn-like circular photo disc
-    let seed = 1337;
-    const rand = () => {
-      seed = (seed * 1664525 + 1013904223) % 4294967296;
-      return seed / 4294967296;
-    };
-
     COUPLE_PHOTOS.forEach((asset, index) => {
+      let layerIndex = 0;
+      let idxInLayer = index;
+      if (index < layerCounts[0]) {
+        layerIndex = 0;
+        idxInLayer = index;
+      } else if (index < layerCounts[0] + layerCounts[1]) {
+        layerIndex = 1;
+        idxInLayer = index - layerCounts[0];
+      } else {
+        layerIndex = 2;
+        idxInLayer = index - layerCounts[0] - layerCounts[1];
+      }
+      const layer = ORBIT_LAYERS[layerIndex];
+      const baseAngle = (idxInLayer / layerCounts[layerIndex]) * Math.PI * 2 + layerOffsets[layerIndex];
+
       const group = new THREE.Group();
 
-      // Photo material shown cleanly on both front & back so no photo ever appears as a blank dark rectangle
-      const photoMat = new THREE.MeshBasicMaterial({
-        color: 0xd8d2e8,
+      const photoMat = new THREE.ShaderMaterial({
+        uniforms: {
+          uMap: { value: null },
+          uHasMap: { value: 0 },
+          uDepthFactor: { value: 0 },
+          uFocus: { value: 0 },
+          uLyricodeDim: { value: 0 },
+        },
+        vertexShader: photoVertexShader,
+        fragmentShader: photoFragmentShader,
+        transparent: true,
         side: THREE.FrontSide,
       });
       this.materials.push(photoMat);
+
       const photoMesh = new THREE.Mesh(unitPlane, photoMat);
-      photoMesh.position.z = 0.032;
+      photoMesh.position.z = 0.028;
       photoMesh.userData.photoIndex = index;
       group.add(photoMesh);
 
-      // Back face also shows the actual photo cleanly when viewed from behind the orbit
       const backMesh = new THREE.Mesh(unitPlane, photoMat);
-      backMesh.position.z = -0.032;
+      backMesh.position.z = -0.028;
       backMesh.rotation.y = Math.PI;
       backMesh.userData.photoIndex = index;
       group.add(backMesh);
@@ -808,12 +1042,13 @@ export class GalaxyExperience {
         frameBars.push(bar);
       }
 
-      // Soft luminous glow aura behind frame
+      // Soft, refined violet & pearl-white aura behind each frame (subtle glow, not harsh neon)
       const haloMat = new THREE.ShaderMaterial({
         uniforms: {
           uFocus: { value: 0 },
           uTime: { value: 0 },
           uSeed: { value: index * 0.7 },
+          uDepthFactor: { value: 0 },
         },
         vertexShader: `
           varying vec2 vUv;
@@ -826,16 +1061,19 @@ export class GalaxyExperience {
           uniform float uFocus;
           uniform float uTime;
           uniform float uSeed;
+          uniform float uDepthFactor;
           varying vec2 vUv;
           void main() {
             vec2 d = abs(vUv - 0.5) * 2.0;
-            float boxDist = length(max(d - vec2(0.52), 0.0));
-            float glow = exp(-boxDist * 5.2) * smoothstep(1.0, 0.45, max(d.x, d.y));
-            float pulse = 0.85 + 0.15 * sin(uTime * 1.8 + uSeed);
-            vec3 baseCol = mix(vec3(0.95, 0.55, 0.85), vec3(0.32, 0.88, 1.0), 0.35 + uFocus * 0.35);
-            vec3 col = mix(baseCol, vec3(1.0, 0.92, 0.98), uFocus * 0.35);
-            float alpha = glow * (0.38 + uFocus * 0.65) * pulse;
-            gl_FragColor = vec4(col * (1.0 + uFocus * 0.7), alpha);
+            float boxDist = length(max(d - vec2(0.56), 0.0));
+            float glow = exp(-boxDist * 6.0) * smoothstep(1.0, 0.48, max(d.x, d.y));
+            float pulse = 0.88 + 0.12 * sin(uTime * 1.4 + uSeed);
+            vec3 violet = vec3(0.62, 0.45, 0.96);
+            vec3 pearl = vec3(0.95, 0.90, 1.0);
+            vec3 rose = vec3(0.88, 0.62, 0.84);
+            vec3 col = mix(violet, mix(pearl, rose, 0.35), 0.35 + uFocus * 0.45);
+            float alpha = glow * (0.24 + uFocus * 0.44) * pulse * (1.0 - uDepthFactor * 0.35);
+            gl_FragColor = vec4(col * (0.95 + uFocus * 0.45), alpha);
           }
         `,
         transparent: true,
@@ -845,11 +1083,12 @@ export class GalaxyExperience {
       });
       this.materials.push(haloMat);
       const haloMesh = new THREE.Mesh(unitPlane, haloMat);
-      haloMesh.position.z = -0.05;
+      haloMesh.position.z = -0.045;
       group.add(haloMesh);
 
       const item: OrbitPhotoItem = {
         id: asset.id,
+        layerIndex,
         group,
         photoMesh,
         backMesh,
@@ -857,12 +1096,18 @@ export class GalaxyExperience {
         haloMesh,
         haloMat,
         photoMat,
-        baseAngle: (index / total) * Math.PI * 2,
-        orbitRadius: 14.8 + (index % 3 - 1) * 0.75,
-        yAmp: 2.1,
-        yPhase: index * 0.82,
+        baseAngle,
+        rx: layer.rx,
+        rz: layer.rz,
+        angularSpeed: layer.speed,
+        tiltX: layer.tiltX,
+        tiltZ: layer.tiltZ,
+        yAmp: layer.yAmp,
+        yPhase: index * 0.9,
+        layerScale: layer.scale,
         aspect: 0.78,
         focusAmount: 0,
+        glideAmount: 0,
         worldPos: new THREE.Vector3(),
       };
 
@@ -870,54 +1115,7 @@ export class GalaxyExperience {
       this.photoOrbitGroup.add(group);
       this.photoItems.push(item);
 
-      // Build dense circular Saturn-ring InstancedMesh for this photo texture (36 instances)
-      const ringMat = new THREE.ShaderMaterial({
-        uniforms: {
-          uMap: { value: null },
-          uHasMap: { value: 0 },
-          uOpacity: { value: 0.96 },
-        },
-        vertexShader: ringCardVertexShader,
-        fragmentShader: ringCardFragmentShader,
-        transparent: true,
-        side: THREE.DoubleSide,
-      });
-      this.materials.push(ringMat);
-      this.denseRingMats.push(ringMat);
-
-      const instMesh = new THREE.InstancedMesh(unitPlane, ringMat, INSTANCES_PER_PHOTO);
-      instMesh.frustumCulled = false;
-      instMesh.userData.photoIndex = index;
-
-      const layouts: Array<{ x: number; y: number; z: number; rx: number; ry: number; rz: number; scale: number }> = [];
-      for (let k = 0; k < INSTANCES_PER_PHOTO; k++) {
-        // Golden-ratio spiral + concentric bands from R=10.5 to R=39.5 forming a dense circular dot-ring
-        const globalIdx = index * INSTANCES_PER_PHOTO + k;
-        const frac = (k + rand() * 0.85) / INSTANCES_PER_PHOTO;
-        // Denser packing in the core luminous ring (R=11..28), gracefully tapering to R=40
-        const r = 10.6 + Math.pow(frac, 0.88) * 29.2 + (rand() - 0.5) * 1.1;
-        const angle = (globalIdx * 2.399963229728653) + (rand() - 0.5) * 0.25;
-        const thickness = 0.85 + frac * 3.1;
-        const y = (rand() - 0.5) * 2.0 * thickness;
-        const x = Math.cos(angle) * r;
-        const z = Math.sin(angle) * r;
-
-        // Subtle varied card scales: look like tiny glittering dots from afar, crisp photo frames up close
-        const scale = 0.44 + Math.pow(rand(), 1.35) * 0.68;
-        // Face tangentially/outward around the black hole with tiny natural cosmic tilt
-        const ry = Math.atan2(x, z) + (rand() - 0.5) * 0.45;
-        const rx = (rand() - 0.5) * 0.35;
-        const rz = (rand() - 0.5) * 0.22;
-
-        layouts.push({ x, y, z, rx, ry, rz, scale });
-      }
-      this.denseRingLayouts.push(layouts);
-      this.updateDenseRingMatrices(instMesh, layouts, item.aspect);
-      this.denseRingGroup.add(instMesh);
-      this.denseRingMeshes.push(instMesh);
-      this.clickablePhotos.push(instMesh);
-
-      // Load real couple photo & downscale to mobile-friendly WebGL texture size (cuts VRAM by 4x-8x on phones!)
+      // Load real couple photo & preserve exact natural aspect ratio
       const imgEl = new Image();
       imgEl.decoding = 'async';
       imgEl.crossOrigin = 'anonymous';
@@ -926,56 +1124,334 @@ export class GalaxyExperience {
         const tex = createResizedPhotoTexture(imgEl, this.profile.maxPhotoTextureSize, maxAniso);
         this.textures.push(tex);
 
-        photoMat.map = tex;
-        photoMat.color.setHex(0xffffff);
-        photoMat.needsUpdate = true;
-
-        ringMat.uniforms.uMap.value = tex;
-        ringMat.uniforms.uHasMap.value = 1;
+        photoMat.uniforms.uMap.value = tex;
+        photoMat.uniforms.uHasMap.value = 1;
 
         if (imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
           item.aspect = imgEl.naturalWidth / imgEl.naturalHeight;
           this.applyPhotoAspect(item, item.aspect);
-          this.updateDenseRingMatrices(instMesh, layouts, item.aspect);
         }
-      };
-      imgEl.onerror = () => {
-        photoMat.color.setHex(0x3a2054);
       };
       imgEl.src = asset.src;
     });
 
-    // Slight iconic Saturn inclination on the dense circular photo ring
-    this.denseRingGroup.rotation.x = 0.14;
-    this.denseRingGroup.rotation.z = 0.08;
-    this.scene.add(this.denseRingGroup);
     this.scene.add(this.photoOrbitGroup);
+
+    // 3. Thin luminous radial lines connecting the photo orbits to the Black Hole (1 draw call, updated in-place)
+    const total = this.photoItems.length;
+    this.tetherPositions = new Float32Array(total * 2 * 3);
+    const tetherColors = new Float32Array(total * 2 * 3);
+    const colNearBh = new THREE.Color('#b69cff');
+    const colNearPhoto = new THREE.Color('#f0e6ff');
+    for (let i = 0; i < total; i++) {
+      // Vertex 0: near black hole rim
+      tetherColors[i * 6] = colNearBh.r * 0.45;
+      tetherColors[i * 6 + 1] = colNearBh.g * 0.45;
+      tetherColors[i * 6 + 2] = colNearBh.b * 0.45;
+      // Vertex 1: at photo position
+      tetherColors[i * 6 + 3] = colNearPhoto.r * 0.85;
+      tetherColors[i * 6 + 4] = colNearPhoto.g * 0.85;
+      tetherColors[i * 6 + 5] = colNearPhoto.b * 0.85;
+    }
+    const tetherGeo = new THREE.BufferGeometry();
+    tetherGeo.setAttribute('position', new THREE.BufferAttribute(this.tetherPositions, 3));
+    tetherGeo.setAttribute('color', new THREE.BufferAttribute(tetherColors, 3));
+    this.geometries.push(tetherGeo);
+
+    this.tetherMat = new THREE.LineBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.14,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.materials.push(this.tetherMat);
+    this.tetherLine = new THREE.LineSegments(tetherGeo, this.tetherMat);
+    this.tetherLine.frustumCulled = false;
+    this.scene.add(this.tetherLine);
   }
 
-  private updateDenseRingMatrices(
-    instMesh: THREE.InstancedMesh,
-    layouts: Array<{ x: number; y: number; z: number; rx: number; ry: number; rz: number; scale: number }>,
-    aspect: number,
-  ): void {
-    const baseMax = 1.18;
-    const baseW = aspect >= 1 ? baseMax : baseMax * aspect;
-    const baseH = aspect >= 1 ? baseMax / aspect : baseMax;
+  private buildCosmicFireflies(glowTex: THREE.CanvasTexture): void {
+    const count = this.profile.isLowEnd ? 70 : this.profile.isMobile ? 100 : 190;
+    this.fireflyPositions = new Float32Array(count * 3);
+    const sizes = new Float32Array(count);
+    const phases = new Float32Array(count);
+    const colors = new Float32Array(count * 3);
 
-    for (let i = 0; i < layouts.length; i++) {
-      const l = layouts[i];
-      _ringObj.position.set(l.x, l.y, l.z);
-      _ringObj.rotation.set(l.rx, l.ry, l.rz);
-      _ringObj.scale.set(baseW * l.scale, baseH * l.scale, 1);
-      _ringObj.updateMatrix();
-      instMesh.setMatrixAt(i, _ringObj.matrix);
+    const palette = [
+      new THREE.Color('#fff5ff'),
+      new THREE.Color('#c8b0ff'),
+      new THREE.Color('#f0a8d8'),
+      new THREE.Color('#b6d4ff'),
+    ];
+
+    for (let i = 0; i < count; i++) {
+      const layerIndex = i % ORBIT_LAYERS.length;
+      const layer = ORBIT_LAYERS[layerIndex];
+      this.fireflies.push({
+        layerIndex,
+        angle: Math.random() * Math.PI * 2,
+        radiusOffset: (Math.random() - 0.5) * 2.4,
+        yOffset: (Math.random() - 0.5) * 1.8,
+        speed: layer.speed * (1.2 + Math.random() * 1.4),
+        phase: Math.random() * Math.PI * 2,
+      });
+
+      sizes[i] = 2.6 + Math.random() * 4.2;
+      phases[i] = Math.random() * Math.PI * 2;
+      const c = palette[i % palette.length];
+      colors[i * 3] = c.r;
+      colors[i * 3 + 1] = c.g;
+      colors[i * 3 + 2] = c.b;
     }
-    instMesh.instanceMatrix.needsUpdate = true;
-    instMesh.computeBoundingSphere();
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(this.fireflyPositions, 3));
+    geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
+    geo.setAttribute('aPhase', new THREE.BufferAttribute(phases, 1));
+    geo.setAttribute('aColor', new THREE.BufferAttribute(colors, 3));
+    this.geometries.push(geo);
+
+    this.fireflyMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uMap: { value: glowTex },
+        uPixelRatio: { value: this.renderer.getPixelRatio() },
+        uOpacity: { value: 0.72 },
+      },
+      vertexShader: `
+        attribute float aSize;
+        attribute float aPhase;
+        attribute vec3 aColor;
+        uniform float uTime;
+        uniform float uPixelRatio;
+        varying vec3 vColor;
+        varying float vGlow;
+        void main() {
+          vColor = aColor;
+          vec4 mv = modelViewMatrix * vec4(position, 1.0);
+          gl_Position = projectionMatrix * mv;
+          float dist = max(6.0, -mv.z);
+          gl_PointSize = clamp(aSize * uPixelRatio * (38.0 / dist), 1.5, 16.0);
+          vGlow = 0.35 + 0.65 * pow(0.5 + 0.5 * sin(uTime * 2.1 + aPhase), 2.0);
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D uMap;
+        uniform float uOpacity;
+        varying vec3 vColor;
+        varying float vGlow;
+        void main() {
+          vec4 tex = texture2D(uMap, gl_PointCoord);
+          gl_FragColor = vec4(vColor * (1.0 + vGlow * 0.4), tex.a * vGlow * uOpacity);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.materials.push(this.fireflyMat);
+
+    this.fireflyPoints = new THREE.Points(geo, this.fireflyMat);
+    this.fireflyPoints.frustumCulled = false;
+    this.scene.add(this.fireflyPoints);
+  }
+
+  private buildMeteors(): void {
+    // Slender glowing shooting star streaks flying across the deep background behind the photo orbits
+    const planeGeo = new THREE.PlaneGeometry(1, 0.14);
+    this.geometries.push(planeGeo);
+
+    const configs = [
+      { start: [-58, 28, -56], dir: [0.88, -0.44, 0.18], len: 13.5, speed: 56, offset: 0.6, period: 5.4 },
+      { start: [54, 34, -64], dir: [-0.84, -0.50, 0.20], len: 15.0, speed: 62, offset: 2.1, period: 6.2 },
+      { start: [-46, -12, -70], dir: [0.91, -0.34, 0.24], len: 12.0, speed: 52, offset: 3.4, period: 5.8 },
+      { start: [62, 18, -52], dir: [-0.90, -0.40, 0.16], len: 14.0, speed: 60, offset: 4.5, period: 6.8 },
+      { start: [-36, 42, -78], dir: [0.76, -0.62, 0.19], len: 16.0, speed: 65, offset: 1.2, period: 7.4 },
+      { start: [38, 38, -68], dir: [-0.80, -0.56, 0.21], len: 13.0, speed: 58, offset: 5.2, period: 6.5 },
+    ];
+    const activeConfigs = this.profile.isMobile ? configs.slice(0, 4) : configs;
+
+    for (const cfg of activeConfigs) {
+      const mat = new THREE.ShaderMaterial({
+        uniforms: {
+          uOpacity: { value: 0 },
+        },
+        vertexShader: `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform float uOpacity;
+          varying vec2 vUv;
+          void main() {
+            // Bright pearl-white meteor head at vUv.x = 1.0 tapering into a delicate violet-blue tail at 0.0
+            float head = smoothstep(0.75, 1.0, vUv.x);
+            float tail = pow(clamp(vUv.x, 0.0, 1.0), 2.4);
+            float coreY = exp(-abs(vUv.y - 0.5) * 9.5);
+            vec3 col = mix(vec3(0.55, 0.48, 0.98), vec3(1.0, 0.96, 1.0), head);
+            float alpha = tail * coreY * uOpacity;
+            gl_FragColor = vec4(col * (1.2 + head * 0.9), alpha);
+          }
+        `,
+        transparent: true,
+        depthWrite: false,
+        side: THREE.DoubleSide,
+        blending: THREE.AdditiveBlending,
+      });
+      this.materials.push(mat);
+
+      const mesh = new THREE.Mesh(planeGeo, mat);
+      mesh.scale.set(cfg.len, 1, 1);
+      mesh.visible = false;
+      this.scene.add(mesh);
+
+      const dir = new THREE.Vector3(cfg.dir[0], cfg.dir[1], cfg.dir[2]).normalize();
+      this.meteors.push({
+        mesh,
+        mat,
+        startPos: new THREE.Vector3(cfg.start[0], cfg.start[1], cfg.start[2]),
+        dir,
+        length: cfg.len,
+        speed: cfg.speed,
+        cycleOffset: cfg.offset,
+        cyclePeriod: cfg.period,
+      });
+    }
+  }
+
+  private buildAbstractCosmicHeart(glowTex: THREE.CanvasTexture): void {
+    // Ethereal, abstract volumetric stardust heart silhouette surrounding the black hole (01:15 - 01:43)
+    const count = this.profile.isLowEnd ? 190 : this.profile.isMobile ? 260 : 440;
+    const scatterPos = new Float32Array(count * 3);
+    const heartPos = new Float32Array(count * 3);
+    const sizes = new Float32Array(count);
+    const phases = new Float32Array(count);
+    const colors = new Float32Array(count * 3);
+
+    const palette = [
+      new THREE.Color('#f7ecff'),
+      new THREE.Color('#c8a8ff'),
+      new THREE.Color('#e694c8'),
+      new THREE.Color('#9c7cff'),
+    ];
+
+    for (let i = 0; i < count; i++) {
+      // Scattered initial stardust shell
+      const sa = Math.random() * Math.PI * 2;
+      const sr = 12 + Math.random() * 24;
+      scatterPos[i * 3] = Math.cos(sa) * sr;
+      scatterPos[i * 3 + 1] = (Math.random() - 0.5) * 18;
+      scatterPos[i * 3 + 2] = Math.sin(sa) * sr;
+
+      // Parametric heart curve with organic 3D cosmic ribbon dispersion (abstract, never cartoonish)
+      const t = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.08;
+      const sinT = Math.sin(t);
+      const hx = 16 * sinT * sinT * sinT;
+      const hy = 13 * Math.cos(t) - 5 * Math.cos(2 * t) - 2 * Math.cos(3 * t) - Math.cos(4 * t);
+
+      // Scale so the abstract heart gracefully frames the black hole (~11-12 units across)
+      const scale = 0.58 + (Math.random() - 0.5) * 0.09;
+      const spreadX = (Math.random() - 0.5) * 1.15;
+      const spreadY = (Math.random() - 0.5) * 1.15;
+      const spreadZ = (Math.random() - 0.5) * 3.4 + Math.sin(t * 2.0) * 1.2;
+
+      heartPos[i * 3] = hx * scale + spreadX;
+      heartPos[i * 3 + 1] = (hy + 1.8) * scale + spreadY;
+      heartPos[i * 3 + 2] = spreadZ;
+
+      sizes[i] = 2.6 + Math.pow(Math.random(), 1.8) * 5.2;
+      phases[i] = Math.random() * Math.PI * 2;
+
+      const c = palette[i % palette.length];
+      colors[i * 3] = c.r;
+      colors[i * 3 + 1] = c.g;
+      colors[i * 3 + 2] = c.b;
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(scatterPos, 3));
+    geo.setAttribute('aHeartPos', new THREE.BufferAttribute(heartPos, 3));
+    geo.setAttribute('aSize', new THREE.BufferAttribute(sizes, 1));
+    geo.setAttribute('aPhase', new THREE.BufferAttribute(phases, 1));
+    geo.setAttribute('aColor', new THREE.BufferAttribute(colors, 3));
+    this.geometries.push(geo);
+
+    this.heartMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uForm: { value: 0 }, // 0 = scattered, 1 = formed abstract heart silhouette
+        uPullIn: { value: 0 }, // 0 -> 1 swirling inward into black hole during 01:43-01:48 climax
+        uOpacity: { value: 0 },
+        uMap: { value: glowTex },
+        uPixelRatio: { value: this.renderer.getPixelRatio() },
+      },
+      vertexShader: `
+        attribute vec3 aHeartPos;
+        attribute float aSize;
+        attribute float aPhase;
+        attribute vec3 aColor;
+        uniform float uTime;
+        uniform float uForm;
+        uniform float uPullIn;
+        uniform float uPixelRatio;
+        varying vec3 vColor;
+        varying float vTwinkle;
+        void main() {
+          vColor = aColor;
+          // Smooth organic gather from scattered stardust into abstract heart silhouette
+          vec3 p = mix(position, aHeartPos, uForm);
+
+          // Gentle ethereal breathing & drift
+          float breath = 1.0 + 0.03 * sin(uTime * 1.1 + aPhase);
+          p *= breath;
+          p.y += sin(uTime * 0.7 + aPhase) * 0.22;
+
+          // During 01:43-01:48 climax, swirl gracefully inward toward the Black Hole
+          if (uPullIn > 0.001) {
+            float swirlAng = uPullIn * 3.8 + aPhase * 0.35;
+            float cs = cos(swirlAng);
+            float sn = sin(swirlAng);
+            vec2 xz = vec2(p.x * cs - p.z * sn, p.x * sn + p.z * cs);
+            p.x = xz.x;
+            p.z = xz.y;
+            p *= (1.0 - uPullIn * 0.88);
+          }
+
+          vec4 mv = modelViewMatrix * vec4(p, 1.0);
+          gl_Position = projectionMatrix * mv;
+          float dist = max(6.0, -mv.z);
+          gl_PointSize = clamp(aSize * uPixelRatio * (40.0 / dist), 1.4, 18.0);
+          vTwinkle = 0.52 + 0.48 * sin(uTime * 1.9 + aPhase);
+        }
+      `,
+      fragmentShader: `
+        uniform sampler2D uMap;
+        uniform float uOpacity;
+        varying vec3 vColor;
+        varying float vTwinkle;
+        void main() {
+          vec4 tex = texture2D(uMap, gl_PointCoord);
+          gl_FragColor = vec4(vColor * (1.05 + 0.35 * vTwinkle), tex.a * vTwinkle * uOpacity);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.materials.push(this.heartMat);
+
+    this.heartPoints = new THREE.Points(geo, this.heartMat);
+    this.heartPoints.visible = false;
+    this.heartPoints.frustumCulled = false;
+    this.scene.add(this.heartPoints);
   }
 
   private applyPhotoAspect(item: OrbitPhotoItem, aspect: number): void {
-    // Keep max dimension around ~2.25 units so photos stay well-proportioned and never collide
-    const maxDim = 2.28;
+    const maxDim = 2.32 * item.layerScale;
     let w: number;
     let h: number;
     if (aspect >= 1) {
@@ -987,11 +1463,12 @@ export class GalaxyExperience {
     }
 
     item.photoMesh.scale.set(w, h, 1);
-    item.backMesh.scale.set(w + 0.04, h + 0.04, 1);
-    item.haloMesh.scale.set(w * 1.48, h * 1.48, 1);
+    item.backMesh.scale.set(w, h, 1);
+    item.haloMesh.scale.set(w * 1.38, h * 1.38, 1);
 
-    const t = 0.052; // slim elegant border thickness
-    const d = 0.085; // 3D frame depth
+    // Slim, refined border thickness
+    const t = 0.042;
+    const d = 0.068;
     const [top, bottom, left, right] = item.frameBars;
     top.scale.set(w + t * 2, t, d);
     top.position.set(0, h / 2 + t / 2, 0);
@@ -1007,15 +1484,13 @@ export class GalaxyExperience {
   }
 
   private buildNeonLightBeam(glowTex: THREE.CanvasTexture): void {
-    // Pre-allocate curve sample points
     for (let i = 0; i <= this.beamSegments; i++) {
       this.beamSamplePoints.push(new THREE.Vector3());
     }
 
-    // Build reusable tube geometry along unit Z that we deform dynamically in-place (zero GC!)
     const initialCurve = new THREE.LineCurve3(new THREE.Vector3(0, 0, 0), new THREE.Vector3(0, 0, 1));
-    const coreGeo = new THREE.TubeGeometry(initialCurve, this.beamSegments, 0.045, 6, false);
-    const outerGeo = new THREE.TubeGeometry(initialCurve, this.beamSegments, 0.16, 6, false);
+    const coreGeo = new THREE.TubeGeometry(initialCurve, this.beamSegments, 0.038, 6, false);
+    const outerGeo = new THREE.TubeGeometry(initialCurve, this.beamSegments, 0.13, 6, false);
     this.geometries.push(coreGeo, outerGeo);
 
     const beamVertexShader = `
@@ -1026,6 +1501,7 @@ export class GalaxyExperience {
       }
     `;
 
+    // Refined deep-space pearl-white / soft-violet / romantic-rose light beam (less harsh neon)
     this.beamCoreMat = new THREE.ShaderMaterial({
       uniforms: {
         uTime: { value: 0 },
@@ -1041,13 +1517,13 @@ export class GalaxyExperience {
         void main() {
           float headMask = smoothstep(uProgress + 0.02, uProgress - 0.06, vUv.x);
           float tailFade = smoothstep(0.0, 0.08, vUv.x);
-          float pulse = 0.72 + 0.28 * sin(vUv.x * 24.0 - uTime * 9.0);
-          float tipGlow = exp(-abs(vUv.x - uProgress) * 26.0) * 1.4;
-          vec3 col = mix(vec3(0.22, 0.9, 1.0), vec3(1.0, 0.45, 0.88), vUv.x);
-          col = mix(col, vec3(1.0), 0.55 + tipGlow * 0.45);
+          float pulse = 0.78 + 0.22 * sin(vUv.x * 20.0 - uTime * 7.5);
+          float tipGlow = exp(-abs(vUv.x - uProgress) * 26.0) * 1.15;
+          vec3 col = mix(vec3(0.72, 0.60, 1.0), vec3(0.95, 0.70, 0.90), vUv.x);
+          col = mix(col, vec3(1.0), 0.52 + tipGlow * 0.4);
           float a = headMask * tailFade * uOpacity;
           if (a < 0.005) discard;
-          gl_FragColor = vec4(col * (1.2 + pulse * 0.5 + tipGlow), a);
+          gl_FragColor = vec4(col * (1.08 + pulse * 0.35 + tipGlow), a);
         }
       `,
       transparent: true,
@@ -1070,11 +1546,11 @@ export class GalaxyExperience {
         void main() {
           float headMask = smoothstep(uProgress + 0.03, uProgress - 0.08, vUv.x);
           float tailFade = smoothstep(0.0, 0.1, vUv.x);
-          float wave = 0.65 + 0.35 * sin(vUv.x * 16.0 - uTime * 6.5);
-          vec3 col = mix(vec3(0.16, 0.82, 1.0), vec3(1.0, 0.22, 0.82), vUv.x);
-          float a = headMask * tailFade * uOpacity * 0.45 * wave;
+          float wave = 0.7 + 0.3 * sin(vUv.x * 14.0 - uTime * 5.5);
+          vec3 col = mix(vec3(0.52, 0.40, 0.96), vec3(0.88, 0.52, 0.80), vUv.x);
+          float a = headMask * tailFade * uOpacity * 0.36 * wave;
           if (a < 0.004) discard;
-          gl_FragColor = vec4(col * 1.35, a);
+          gl_FragColor = vec4(col * 1.15, a);
         }
       `,
       transparent: true,
@@ -1092,10 +1568,9 @@ export class GalaxyExperience {
     this.scene.add(this.beamOuterMesh);
     this.scene.add(this.beamLineMesh);
 
-    // Comet-head star flare riding the tip of the neon light beam
     const spriteMat = new THREE.SpriteMaterial({
       map: glowTex,
-      color: 0xffe4ff,
+      color: 0xf4e8ff,
       transparent: true,
       opacity: 0,
       depthWrite: false,
@@ -1103,15 +1578,11 @@ export class GalaxyExperience {
     });
     this.materials.push(spriteMat);
     this.beamHeadSprite = new THREE.Sprite(spriteMat);
-    this.beamHeadSprite.scale.setScalar(1.35);
+    this.beamHeadSprite.scale.setScalar(1.2);
     this.beamHeadSprite.visible = false;
     this.scene.add(this.beamHeadSprite);
   }
 
-  /**
-   * Updates the vertices of the two beam tube meshes in-place along a smooth Quadratic Bezier
-   * from the Black Hole center (0,0,0) to the active couple photo's live 3D position.
-   */
   private updateBeamGeometry(endPoint: THREE.Vector3, progress: number, opacity: number): void {
     const visible = opacity > 0.01 && progress > 0.01;
     this.beamLineMesh.visible = visible;
@@ -1119,13 +1590,11 @@ export class GalaxyExperience {
     this.beamHeadSprite.visible = visible;
     if (!visible) return;
 
-    // Graceful luminous arc arching slightly above the accretion plane
     _beamStart.set(0, 0, 0);
     _beamEnd.copy(endPoint);
     _beamMid.copy(_beamStart).add(_beamEnd).multiplyScalar(0.5);
-    _beamMid.y += 2.6 + Math.sin(this.simTime * 1.5) * 0.35;
+    _beamMid.y += 2.3 + Math.sin(this.simTime * 1.3) * 0.3;
 
-    // Evaluate quadratic Bezier points
     const segs = this.beamSegments;
     for (let i = 0; i <= segs; i++) {
       const t = i / segs;
@@ -1137,11 +1606,9 @@ export class GalaxyExperience {
       );
     }
 
-    // Update core & outer tube vertex buffers in-place (radialSegments = 6)
-    this.deformTubeInPlace(this.beamLineMesh.geometry, 0.048);
-    this.deformTubeInPlace(this.beamOuterMesh.geometry, 0.17);
+    this.deformTubeInPlace(this.beamLineMesh.geometry, 0.038);
+    this.deformTubeInPlace(this.beamOuterMesh.geometry, 0.13);
 
-    // Position comet-head flare right at the current beam tip (t = progress)
     const tp = clamp01(progress);
     const invP = 1 - tp;
     _beamTip.set(
@@ -1150,9 +1617,9 @@ export class GalaxyExperience {
       invP * invP * _beamStart.z + 2 * invP * tp * _beamMid.z + tp * tp * _beamEnd.z,
     );
     this.beamHeadSprite.position.copy(_beamTip);
-    const headScale = 1.15 + 0.35 * Math.sin(this.simTime * 10);
+    const headScale = 1.0 + 0.25 * Math.sin(this.simTime * 8.0);
     this.beamHeadSprite.scale.setScalar(headScale);
-    (this.beamHeadSprite.material as THREE.SpriteMaterial).opacity = opacity * (tp < 0.99 ? 0.98 : 0.72);
+    (this.beamHeadSprite.material as THREE.SpriteMaterial).opacity = opacity * (tp < 0.99 ? 0.92 : 0.65);
 
     this.beamCoreMat.uniforms.uTime.value = this.simTime;
     this.beamCoreMat.uniforms.uProgress.value = tp;
@@ -1174,17 +1641,13 @@ export class GalaxyExperience {
       const pNext = this.beamSamplePoints[Math.min(segs, i + 1)];
       const pPrev = this.beamSamplePoints[Math.max(0, i - 1)];
 
-      // Tangent
       _v1.subVectors(pNext, pPrev).normalize();
-      // Normal perpendicular to tangent
       _v2.crossVectors(_v1, _upVec);
       if (_v2.lengthSq() < 0.0001) _v2.set(1, 0, 0);
       else _v2.normalize();
-      // Binormal
       _v3.crossVectors(_v1, _v2).normalize();
 
-      // Subtle taper at origin & tip
-      const taper = 0.65 + 0.45 * Math.sin((i / segs) * Math.PI);
+      const taper = 0.62 + 0.42 * Math.sin((i / segs) * Math.PI);
       const r = radius * taper;
 
       for (let j = 0; j <= radialSegs; j++) {
@@ -1224,7 +1687,6 @@ export class GalaxyExperience {
       return;
     }
 
-    // Handle active pointer drag (1-finger / mouse orbit) & 2-finger pinch zoom
     if (this.activePointers.has(e.pointerId)) {
       const prev = this.activePointers.get(e.pointerId)!;
       const dx = e.clientX - prev.x;
@@ -1239,7 +1701,6 @@ export class GalaxyExperience {
           const azimSens = e.pointerType === 'touch' ? 0.0086 : 0.0068;
           const polarSens = e.pointerType === 'touch' ? 0.0074 : 0.0062;
           this.userAzimuthTarget -= dx * azimSens;
-          // Full top-to-bottom polar range (±86°) so user can inspect front, back, left, right, top & bottom freely!
           this.userPolarTarget = THREE.MathUtils.clamp(this.userPolarTarget - dy * polarSens, -1.5, 1.5);
           this.renderer.domElement.style.cursor = 'grabbing';
         }
@@ -1250,17 +1711,15 @@ export class GalaxyExperience {
         const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
         if (this.lastPinchDist > 0 && dist > 0) {
           const ratio = this.lastPinchDist / dist;
-          this.userZoomTarget = THREE.MathUtils.clamp(this.userZoomTarget * ratio, 0.16, 2.45);
+          this.userZoomTarget = THREE.MathUtils.clamp(this.userZoomTarget * ratio, 0.25, 2.2);
         }
         this.lastPinchDist = dist;
       }
       return;
     }
 
-    // Never run hover raycasts on touch devices (saves CPU on mobile!)
     if (e.pointerType === 'touch' || this.profile.isMobile) return;
 
-    // Throttled hover raycast (20fps max) for responsive desktop cursor feedback over photos & black hole
     const now = performance.now();
     if (now - this.lastHoverRaycast < 48) return;
     this.lastHoverRaycast = now;
@@ -1324,7 +1783,6 @@ export class GalaxyExperience {
 
     this.raycaster.setFromCamera(this.pointerNDC, this.camera);
 
-    // Priority 1: Check all clickable couple photos (19 hero frames + dense circular ring photos)
     const photoHits = this.raycaster.intersectObjects(this.clickablePhotos, false);
     if (photoHits.length > 0) {
       const idx = photoHits[0].object.userData.photoIndex;
@@ -1334,7 +1792,6 @@ export class GalaxyExperience {
       }
     }
 
-    // Priority 2: Check Black Hole click proxy
     const bhHits = this.raycaster.intersectObject(this.clickProxyMesh, false);
     if (bhHits.length > 0) {
       this.triggerGravitationalPulse();
@@ -1347,7 +1804,7 @@ export class GalaxyExperience {
     if (!state.isEntered || state.isModalOpen) return;
     e.preventDefault();
     const zoomStep = 1 + Math.sign(e.deltaY) * Math.min(0.18, Math.abs(e.deltaY) * 0.0012);
-    this.userZoomTarget = THREE.MathUtils.clamp(this.userZoomTarget * zoomStep, 0.16, 2.45);
+    this.userZoomTarget = THREE.MathUtils.clamp(this.userZoomTarget * zoomStep, 0.25, 2.2);
   }
 
   private handleResize(): void {
@@ -1355,11 +1812,15 @@ export class GalaxyExperience {
     const w = Math.max(1, this.container.clientWidth);
     const h = Math.max(1, this.container.clientHeight);
     this.camera.aspect = w / h;
-    this.camera.fov = w < h ? 56 : 46;
+    this.camera.fov = w < h ? 55 : 45;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : this.profile.maxPixelRatio);
-    this.starMat.uniforms.uPixelRatio.value = this.renderer.getPixelRatio();
+    const pr = this.renderer.getPixelRatio();
+    this.starMat.uniforms.uPixelRatio.value = pr;
+    this.dustMat.uniforms.uPixelRatio.value = pr;
+    this.fireflyMat.uniforms.uPixelRatio.value = pr;
+    this.heartMat.uniforms.uPixelRatio.value = pr;
   }
 
   private updateScene(dt: number): void {
@@ -1370,181 +1831,317 @@ export class GalaxyExperience {
     this.smoothPointerX = THREE.MathUtils.damp(this.smoothPointerX, this.pointerX, 3.2, dt);
     this.smoothPointerY = THREE.MathUtils.damp(this.smoothPointerY, this.pointerY, 3.2, dt);
 
-    // Decay black hole click pulse & zoom surge smoothly
+    // Decay click pulse & hover
     this.clickPulse = THREE.MathUtils.damp(this.clickPulse, 0, 1.45, dt);
     this.clickZoomSurge = THREE.MathUtils.damp(this.clickZoomSurge, 0, 1.65, dt);
     this.hoverGlow = THREE.MathUtils.damp(this.hoverGlow, this.isHoveringBlackHole ? 1 : 0, 5.0, dt);
 
-    // Transition glow peaking around 01:48 (108.0s)
+    // =========================================================================
+    // AUDIO-SYNCED PHASE WEIGHTS (00:00 -> 01:48 -> 04:12 -> Finale)
+    // =========================================================================
+    const inLyricode = audioTime >= TIMELINE.LYRICODE_START && audioTime < TIMELINE.FINALE_START;
+    const inFinale = audioTime >= TIMELINE.FINALE_START;
+    const isPortrait = this.camera.aspect < 0.95;
+
+    // 00:00 - 00:20: Cosmic awakening ramp
+    const introReveal = smoothstep(audioTime / 6.5);
+    // 00:50 - 01:15: Meteor & circular light stream phase weight (with gentle tails)
+    const meteorPhase =
+      smoothstep((audioTime - (TIMELINE.PHASE_METEOR_START - 2.0)) / 3.5) *
+      (1.0 - smoothstep((audioTime - (TIMELINE.PHASE_METEOR_END + 2.0)) / 5.0));
+    // 01:15 - 01:43: Abstract cosmic heart formation
+    const heartForm =
+      audioTime >= TIMELINE.PHASE_HEART_START && audioTime < TIMELINE.LYRICODE_START + 0.8
+        ? smoothstep((audioTime - TIMELINE.PHASE_HEART_START) / 14.0)
+        : 0;
+    // 01:43 - 01:48: Climax gravitational pull into Lyricode
+    const climaxP =
+      audioTime >= TIMELINE.PHASE_CLIMAX_START && audioTime < TIMELINE.LYRICODE_START + 1.4
+        ? smoothstep((audioTime - TIMELINE.PHASE_CLIMAX_START) / (TIMELINE.LYRICODE_START - TIMELINE.PHASE_CLIMAX_START))
+        : 0;
+    const climaxFadeAfter =
+      audioTime >= TIMELINE.LYRICODE_START
+        ? 1.0 - smoothstep((audioTime - TIMELINE.LYRICODE_START) / 1.4)
+        : 1.0;
+    const climaxEnergy = climaxP * climaxFadeAfter;
+
     const distToTransition = Math.abs(audioTime - TIMELINE.LYRICODE_START);
     const transitionFlare =
-      audioTime >= TIMELINE.LYRICODE_TRANSITION_START && audioTime <= TIMELINE.LYRICODE_START + 3.2
-        ? Math.exp(-distToTransition * distToTransition * 0.45)
+      audioTime >= TIMELINE.PHASE_CLIMAX_START && audioTime <= TIMELINE.LYRICODE_START + 2.6
+        ? Math.max(climaxEnergy * 0.7, Math.exp(-distToTransition * distToTransition * 0.45))
         : 0;
-    const queuedAura = state.portalRequested && audioTime < TIMELINE.LYRICODE_START ? 0.32 : 0;
+    const queuedAura = state.portalRequested && audioTime < TIMELINE.LYRICODE_START ? 0.28 : 0;
 
-    // Fire shockwave ring on click or transition moment
+    // Shockwave ring on click or 01:48 transition
     if (this.pulseWaveProgress < 1) {
       this.pulseWaveProgress = Math.min(1, this.pulseWaveProgress + dt * 0.65);
-      const scale = 2.6 + this.pulseWaveProgress * 18.0;
+      const scale = 2.6 + this.pulseWaveProgress * 17.5;
       this.pulseRingMesh.visible = true;
       this.pulseRingMesh.scale.setScalar(scale);
       this.pulseRingMesh.quaternion.copy(this.camera.quaternion);
-      this.pulseRingMat.uniforms.uAlpha.value = Math.sin(this.pulseWaveProgress * Math.PI) * (1 - this.pulseWaveProgress) * 0.85;
+      this.pulseRingMat.uniforms.uAlpha.value =
+        Math.sin(this.pulseWaveProgress * Math.PI) * (1 - this.pulseWaveProgress) * 0.72;
     } else {
       this.pulseRingMesh.visible = false;
     }
 
+    // Subtle continuous gravitational energy ripples around Black Hole
+    for (let i = 0; i < this.gravWaves.length; i++) {
+      const gw = this.gravWaves[i];
+      const cyc = (audioTime * 0.14 + this.simTime * 0.04 + gw.phase) % 1.0;
+      const rScale = 2.8 + cyc * 9.2;
+      gw.mesh.scale.setScalar(rScale);
+      gw.mesh.quaternion.copy(this.camera.quaternion);
+      const waveAlpha = Math.sin(cyc * Math.PI) * (1.0 - cyc) * (0.14 + climaxEnergy * 0.2);
+      gw.mat.uniforms.uAlpha.value = waveAlpha;
+    }
+
     // Update Black Hole shaders
+    const bhTransition = transitionFlare + climaxEnergy * 0.45;
     this.eventHorizonMat.uniforms.uPulse.value = this.clickPulse;
     this.eventHorizonMat.uniforms.uHover.value = this.hoverGlow + queuedAura;
-    this.eventHorizonMat.uniforms.uTransition.value = transitionFlare;
+    this.eventHorizonMat.uniforms.uTransition.value = bhTransition;
 
-    this.accretionMat.uniforms.uTime.value = this.simTime;
+    this.accretionMat.uniforms.uTime.value = this.simTime + climaxEnergy * 0.4;
     this.accretionMat.uniforms.uPulse.value = this.clickPulse;
     this.accretionMat.uniforms.uHover.value = this.hoverGlow + queuedAura;
-    this.accretionMat.uniforms.uTransition.value = transitionFlare;
+    this.accretionMat.uniforms.uTransition.value = bhTransition;
 
     this.lensingMat.uniforms.uTime.value = this.simTime;
     this.lensingMat.uniforms.uPulse.value = this.clickPulse;
     this.lensingMat.uniforms.uHover.value = this.hoverGlow + queuedAura;
-    this.lensingMat.uniforms.uTransition.value = transitionFlare;
+    this.lensingMat.uniforms.uTransition.value = bhTransition;
     this.lensingMesh.quaternion.copy(this.camera.quaternion);
 
-    // Update space backdrop shaders & subtle nebula drift
+    // Update stars, volumetric dust & slow-drifting nebulae
     this.starMat.uniforms.uTime.value = this.simTime;
-    for (let i = 0; i < this.nebulaMeshes.length; i++) {
-      this.nebulaMeshes[i].rotation.z += dt * (i % 2 === 0 ? 0.006 : -0.005);
-    }
-    this.dustPoints.rotation.y = this.simTime * 0.015;
+    this.starMat.uniforms.uOpacity.value = 0.45 + 0.55 * introReveal;
+    this.dustMat.uniforms.uTime.value = this.simTime;
+    this.dustMat.uniforms.uOpacity.value = (0.25 + 0.42 * introReveal) * (inLyricode ? 0.65 : 1.0);
+    this.dustPoints.rotation.y = audioTime * 0.008 + this.simTime * 0.006;
 
-    // Update inward accretion particle stream (accelerates dramatically when black hole is clicked!)
-    const pullFactor = 0.55 + this.clickPulse * 7.8 + transitionFlare * 4.5 + queuedAura * 1.4;
+    for (let i = 0; i < this.nebulaMeshes.length; i++) {
+      this.nebulaMeshes[i].rotation.z += dt * (i % 2 === 0 ? 0.005 : -0.004);
+    }
+
+    // Update inward accretion particle stream (accelerates softly during climax 01:43-01:48)
+    const pullFactor = 0.48 + this.clickPulse * 6.5 + climaxEnergy * 4.8 + transitionFlare * 2.8 + queuedAura * 1.2;
     for (let i = 0; i < this.inwardParticles.length; i++) {
       const p = this.inwardParticles[i];
-      p.angle += dt * (p.speed * (1.2 + 8.0 / Math.max(2.5, p.radius)));
+      p.angle += dt * (p.speed * (1.1 + 7.5 / Math.max(2.6, p.radius)));
       p.radius -= dt * p.speed * pullFactor;
-      if (p.radius < 2.25) {
-        p.radius = 12.5 + Math.random() * 8.5;
-        p.y = (Math.random() - 0.5) * 4.0;
+      if (p.radius < 2.5) {
+        p.radius = 12.5 + Math.random() * 9.0;
+        p.y = (Math.random() - 0.5) * 3.4;
       }
-      const flatten = smoothstep((p.radius - 2.2) / 9.0);
+      const flatten = smoothstep((p.radius - 2.4) / 9.0);
       this.inwardPositions[i * 3] = Math.cos(p.angle) * p.radius;
       this.inwardPositions[i * 3 + 1] = p.y * flatten;
       this.inwardPositions[i * 3 + 2] = Math.sin(p.angle) * p.radius;
     }
     (this.inwardPoints.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
 
-    // Determine Scene 3 Active Photo & Neon Light Beam state (108s -> FINALE_START)
-    // and Grand Finale state (FINALE_START -> end of song)
-    const inLyricode = audioTime >= TIMELINE.LYRICODE_START && audioTime < TIMELINE.FINALE_START;
-    const inFinale = audioTime >= TIMELINE.FINALE_START;
-    const isPortrait = this.camera.aspect < 0.95;
+    // Update Cosmic Fireflies orbiting smoothly along the 3 elliptical rings
+    this.fireflyMat.uniforms.uTime.value = this.simTime;
+    this.fireflyMat.uniforms.uOpacity.value =
+      (0.32 + introReveal * 0.35 + meteorPhase * 0.32 + climaxEnergy * 0.25) * (inLyricode ? 0.5 : 1.0);
+    const fireflyTighten = 1.0 - climaxEnergy * 0.22;
+    for (let i = 0; i < this.fireflies.length; i++) {
+      const f = this.fireflies[i];
+      const layer = ORBIT_LAYERS[f.layerIndex];
+      const ang = f.angle + audioTime * f.speed + this.simTime * 0.04;
+      const rx = (layer.rx + f.radiusOffset) * fireflyTighten;
+      const rz = (layer.rz + f.radiusOffset * 0.8) * fireflyTighten;
+      const yBob = f.yOffset + Math.sin(this.simTime * 1.1 + f.phase) * 0.45;
+      evalEllipticalOrbit(ang, rx, rz, layer.tiltX, layer.tiltZ, yBob, _v1);
+      this.fireflyPositions[i * 3] = _v1.x;
+      this.fireflyPositions[i * 3 + 1] = _v1.y;
+      this.fireflyPositions[i * 3 + 2] = _v1.z;
+    }
+    (this.fireflyPoints.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+
+    // Update Distant Shooting Stars / Meteors (active in 00:50-01:15, plus occasional rare streaks)
+    const meteorVisibility = Math.max(meteorPhase, inLyricode ? 0 : 0.18 * introReveal);
+    for (let i = 0; i < this.meteors.length; i++) {
+      const m = this.meteors[i];
+      // Outside 00:50-01:15, only show the first 2 meteors rarely
+      if (meteorPhase < 0.05 && i >= 2) {
+        m.mesh.visible = false;
+        continue;
+      }
+      const tMod = (audioTime + m.cycleOffset) % m.cyclePeriod;
+      const activeDur = 1.35;
+      if (tMod < activeDur && meteorVisibility > 0.02) {
+        const p = tMod / activeDur;
+        const travel = p * m.speed * activeDur;
+        m.mesh.visible = true;
+        m.mesh.position.copy(m.startPos).addScaledVector(m.dir, travel);
+        // Align streak along direction of travel while facing camera softly
+        _v1.copy(m.mesh.position).add(m.dir);
+        _v2.subVectors(this.camera.position, m.mesh.position).normalize();
+        _v3.crossVectors(m.dir, _v2).normalize();
+        _v4.crossVectors(_v3, m.dir).normalize();
+        _dummyMat.makeBasis(m.dir, _v3, _v4);
+        m.mesh.quaternion.setFromRotationMatrix(_dummyMat);
+        m.mat.uniforms.uOpacity.value = Math.sin(p * Math.PI) * meteorVisibility * 0.85;
+      } else {
+        m.mesh.visible = false;
+      }
+    }
+
+    // Update Abstract Cosmic Heart Constellation (01:15 - 01:43 formation, 01:43 - 01:48 climax swirl)
+    const showHeart = audioTime >= TIMELINE.PHASE_HEART_START - 0.5 && audioTime < TIMELINE.LYRICODE_START + 1.2;
+    this.heartPoints.visible = showHeart;
+    if (showHeart) {
+      const fadeIn = smoothstep((audioTime - TIMELINE.PHASE_HEART_START) / 4.0);
+      const fadeOut =
+        audioTime >= TIMELINE.LYRICODE_START - 0.4
+          ? 1.0 - smoothstep((audioTime - (TIMELINE.LYRICODE_START - 0.4)) / 1.4)
+          : 1.0;
+      this.heartMat.uniforms.uTime.value = this.simTime;
+      this.heartMat.uniforms.uForm.value = heartForm;
+      this.heartMat.uniforms.uPullIn.value = climaxP;
+      this.heartMat.uniforms.uOpacity.value = fadeIn * fadeOut * 0.82;
+      // Gently face toward the camera's azimuth so the abstract heart silhouette is always legible
+      this.heartPoints.rotation.y = Math.atan2(this.camera.position.x, this.camera.position.z);
+    }
+
+    // Update elliptical orbit guide rings opacity
+    for (let i = 0; i < this.orbitGuideMats.length; i++) {
+      const baseOp = i === 0 ? 0.22 : i === 1 ? 0.17 : 0.13;
+      this.orbitGuideMats[i].opacity =
+        baseOp * introReveal * (inFinale ? 0.25 : inLyricode ? 0.35 : 1.0 + climaxEnergy * 1.1);
+      const ringScale = 1.0 - climaxEnergy * 0.16;
+      this.orbitGuideLines[i].scale.setScalar(ringScale);
+    }
+
+    // =========================================================================
+    // SCENE 2 OCCASIONAL PHOTO GLIDE (00:20 - 01:43) & SCENE 3 BEAM PHOTO (01:48 - 04:12)
+    // =========================================================================
+    let scene2GlideIdx = -1;
+    let scene2GlideWeight = 0;
+    if (!inLyricode && !inFinale && audioTime >= TIMELINE.PHASE_SHOWCASE_START && audioTime < TIMELINE.PHASE_CLIMAX_START) {
+      const elapsed2 = audioTime - TIMELINE.PHASE_SHOWCASE_START;
+      const glideCycle = 8.0; // one photo glides forward every 8 seconds
+      scene2GlideIdx = Math.floor(elapsed2 / glideCycle) % this.photoItems.length;
+      const localT = elapsed2 % glideCycle;
+      // Smooth glide forward (0..1.5s), hold near camera (1.5..4.6s), smoothly return to orbit (4.6..6.4s)
+      if (localT < 1.5) {
+        scene2GlideWeight = smoothstep(localT / 1.5);
+      } else if (localT < 4.6) {
+        scene2GlideWeight = 1.0;
+      } else if (localT < 6.4) {
+        scene2GlideWeight = 1.0 - smoothstep((localT - 4.6) / 1.8);
+      }
+      // Gently wind down glides as climax approaches
+      scene2GlideWeight *= 1.0 - smoothstep((audioTime - (TIMELINE.PHASE_CLIMAX_START - 3.0)) / 3.0);
+    }
 
     let activePhotoIdx = -1;
     let beamProgress = 0;
     let beamOpacity = 0;
-    let photoFocusWeight = 0; // 0 = looking at black hole, 1 = zoomed closely on active photo
-    let beamFollowWeight = 0; // 0..1 while camera follows the traveling light beam
+    let photoFocusWeight = 0;
+    let beamFollowWeight = 0;
 
     if (inLyricode && this.photoItems.length > 0) {
       const elapsed3 = audioTime - TIMELINE.LYRICODE_START;
       const cycleDur = TIMELINE.PHOTO_BEAM_CYCLE_SECONDS;
       activePhotoIdx = Math.floor(elapsed3 / cycleDur) % this.photoItems.length;
       const localT = elapsed3 % cycleDur;
-
-      // Smooth fade-out right before FINALE_START so beam never hangs across screen into finale
       const preFinaleFade = clamp01((TIMELINE.FINALE_START - audioTime) / 1.2);
 
-      // Phase 1 (0.0 -> 1.6s): Light beam launches from black hole -> travels to photo
-      // Phase 2 (1.6 -> 5.2s): Camera zoomed in close on glowing photo
-      // Phase 3 (5.2 -> 7.5s): Beam fades & camera smoothly returns to black hole
       if (localT < 1.6) {
         const p = smoothstep(localT / 1.6);
         beamProgress = p;
         beamOpacity = smoothstep(localT / 0.35) * preFinaleFade;
         beamFollowWeight = p;
         photoFocusWeight = smoothstep((localT - 0.8) / 0.8) * preFinaleFade;
-      } else if (localT < 5.2) {
+      } else if (localT < 5.3) {
         beamProgress = 1.0;
-        beamOpacity = 0.9 * preFinaleFade;
+        beamOpacity = 0.82 * preFinaleFade;
         beamFollowWeight = 1.0;
         photoFocusWeight = 1.0 * preFinaleFade;
       } else {
-        const ret = smoothstep((localT - 5.2) / 2.1);
+        const ret = smoothstep((localT - 5.3) / 2.0);
         beamProgress = 1.0;
-        beamOpacity = Math.max(0, 1.0 - smoothstep((localT - 5.2) / 1.05)) * preFinaleFade;
+        beamOpacity = Math.max(0, 1.0 - smoothstep((localT - 5.3) / 1.0)) * preFinaleFade;
         beamFollowWeight = 1.0 - ret;
         photoFocusWeight = (1.0 - ret) * preFinaleFade;
       }
     }
 
-    // Compute swirling parade boost during Finale Phase 1 & smooth one-by-one gallery gathering in Finale Phase 2
+    // Finale swirl & Fibonacci 3D sphere constellation
     const finaleElapsed = inFinale ? audioTime - TIMELINE.FINALE_START : 0;
     const swirlRamp = inFinale ? smoothstep(finaleElapsed / 2.2) : 0;
-    // Extra angular rotation so all photos gracefully parade in a spinning horizontal ring before gathering
     const swirlExtraAngle = inFinale
       ? finaleElapsed * 0.42 * swirlRamp + Math.min(finaleElapsed, 6.2) * 0.28
       : 0;
-    const orbitAngleOffset = audioTime * 0.048 + this.simTime * 0.008 + swirlExtraAngle;
 
-    // Smooth interactive user orbit & zoom damping (works in Scene 2 AND Finale, even after song ends!)
+    // Smooth interactive user orbit & zoom damping
     const orbitDamp = 6.5;
     this.userAzimuth = THREE.MathUtils.damp(this.userAzimuth, this.userAzimuthTarget, orbitDamp, dt);
     this.userPolar = THREE.MathUtils.damp(this.userPolar, this.userPolarTarget, orbitDamp, dt);
     this.userZoom = THREE.MathUtils.damp(this.userZoom, this.userZoomTarget, orbitDamp, dt);
 
-    // Rotate the 684-photo dense Saturn galactic ring smoothly around the black hole
-    const denseRingSpeed = inFinale ? 0.14 : 0.036;
-    this.denseRingGroup.rotation.y = audioTime * 0.032 + this.simTime * denseRingSpeed;
-    // Gently dim dense background ring during Finale Phase 2 so the 3D sphere of 19 hero photos stands out cleanly
-    const gatherFade = inFinale && audioTime >= TIMELINE.FINALE_GATHER_START
-      ? smoothstep((audioTime - TIMELINE.FINALE_GATHER_START) / 2.2)
-      : 0;
-    const targetRingOpacity = THREE.MathUtils.lerp(0.95, 0.42, gatherFade);
-    for (let i = 0; i < this.denseRingMats.length; i++) {
-      this.denseRingMats[i].uniforms.uOpacity.value = targetRingOpacity;
-    }
-
-    // True 3D Finale Fibonacci Sphere Constellation surrounding the Black Hole in ALL directions
-    // (front, right, left, back, top, bottom — looks authentically 3D from every possible angle!)
     const totalPhotos = this.photoItems.length;
     const goldenAngle = Math.PI * (3 - Math.sqrt(5));
     const sphereRadius = isPortrait ? 11.4 : 12.2;
     const sphereSlowSpin = inFinale ? this.simTime * 0.045 : 0;
 
-    // Update all 19 hero couple photos
+    // Orbit tighten factor during 01:43-01:48 climax
+    const orbitTighten = 1.0 - climaxEnergy * 0.16;
+    const camDistToOrigin = this.camera.position.length();
+
+    // Update all 19 hero couple photos along their 3 elliptical orbit rings
     for (let i = 0; i < totalPhotos; i++) {
       const item = this.photoItems[i];
-      const ang = item.baseAngle + orbitAngleOffset;
+      // Consistent, smooth elliptical orbital motion synced to audioTime
+      const ang = item.baseAngle + audioTime * item.angularSpeed + this.simTime * 0.006 + swirlExtraAngle;
+      const yBob = Math.sin(item.baseAngle * 2.0 + item.yPhase + this.simTime * 0.3) * item.yAmp;
 
-      // Swirling equatorial ring position (tightens into an elegant parade ring during Finale Phase 1)
-      const activeRadius = THREE.MathUtils.lerp(item.orbitRadius, isPortrait ? 11.2 : 12.2, swirlRamp);
-      const orbitX = Math.cos(ang) * activeRadius;
-      const orbitZ = Math.sin(ang) * activeRadius;
-      const orbitY =
-        Math.sin(item.baseAngle * 2.0 + item.yPhase + this.simTime * 0.25) *
-        THREE.MathUtils.lerp(item.yAmp, 1.35, swirlRamp);
+      const curRx = THREE.MathUtils.lerp(item.rx * orbitTighten, isPortrait ? 11.2 : 12.2, swirlRamp);
+      const curRz = THREE.MathUtils.lerp(item.rz * orbitTighten, isPortrait ? 11.2 : 12.2, swirlRamp);
+      const curTiltX = THREE.MathUtils.lerp(item.tiltX, 0.0, swirlRamp);
+      const curTiltZ = THREE.MathUtils.lerp(item.tiltZ, 0.0, swirlRamp);
 
-      // Compute deterministic one-by-one gather progress for photo i during Finale Phase 2
+      evalEllipticalOrbit(ang, curRx, curRz, curTiltX, curTiltZ, yBob, _v1);
+
+      // Smoothly glide spotlighted photo closer to camera during Scene 2 (00:20 - 01:43)
+      const targetGlide = i === scene2GlideIdx ? scene2GlideWeight : 0;
+      item.glideAmount = THREE.MathUtils.damp(item.glideAmount, targetGlide, 3.6, dt);
+
+      if (item.glideAmount > 0.002 && !inLyricode && !inFinale) {
+        // Pull photo gently toward camera foreground sweet spot without covering the Black Hole center
+        _v2.copy(this.camera.position).normalize();
+        _tangentRight.crossVectors(_upVec, _v2).normalize();
+        const sideSign = i % 2 === 0 ? 1 : -1;
+        const glideDist = Math.max(10.5, camDistToOrigin * 0.56);
+        _v3
+          .copy(_v2)
+          .multiplyScalar(glideDist)
+          .addScaledVector(_tangentRight, sideSign * (isPortrait ? 2.2 : 4.2));
+        _v3.y += isPortrait ? -1.4 : 0.4;
+        _v1.lerp(_v3, item.glideAmount * 0.72);
+      }
+
+      // Finale Phase 2 one-by-one gather into 3D Fibonacci sphere
       let gatherP = 0;
       let arrivalGlow = 0;
       if (inFinale && audioTime >= TIMELINE.FINALE_GATHER_START) {
-        const stagger = 0.46; // one photo launches every 0.46s in sequence (0 -> 18) into the 3D sphere
+        const stagger = 0.46;
         const flyDur = 1.35;
         const startT = TIMELINE.FINALE_GATHER_START + i * stagger;
         const rawP = clamp01((audioTime - startT) / flyDur);
         gatherP = 1 - Math.pow(1 - rawP, 3);
         if (rawP > 0 && rawP < 1) {
-          arrivalGlow = Math.sin(rawP * Math.PI) * 0.95;
+          arrivalGlow = Math.sin(rawP * Math.PI) * 0.85;
         } else if (rawP >= 1) {
-          arrivalGlow = 0.3 + 0.12 * Math.sin(this.simTime * 1.6 + i * 0.5);
+          arrivalGlow = 0.25 + 0.1 * Math.sin(this.simTime * 1.5 + i * 0.5);
         }
       }
 
       if (gatherP > 0.001) {
-        // Fibonacci lattice point on full 3D sphere around (0, 0, 0): top, bottom, front, back, left, right
-        const yNorm = 1 - ((i + 0.5) / totalPhotos) * 2; // +0.947 (top) down to -0.947 (bottom)
+        const yNorm = 1 - ((i + 0.5) / totalPhotos) * 2;
         const latR = Math.sqrt(Math.max(0, 1 - yNorm * yNorm));
         const theta = i * goldenAngle + sphereSlowSpin;
         const breathe = 1 + Math.sin(this.simTime * 1.0 + i * 0.7) * 0.015;
@@ -1554,39 +2151,47 @@ export class GalaxyExperience {
         const gy = yNorm * rSph;
         const gz = Math.sin(theta) * latR * rSph;
 
-        // Graceful radial outward flight arc so photos never clip through the black hole core
-        const fx = THREE.MathUtils.lerp(orbitX, gx, gatherP);
-        const fy = THREE.MathUtils.lerp(orbitY, gy, gatherP);
-        const fz = THREE.MathUtils.lerp(orbitZ, gz, gatherP);
+        const fx = THREE.MathUtils.lerp(_v1.x, gx, gatherP);
+        const fy = THREE.MathUtils.lerp(_v1.y, gy, gatherP);
+        const fz = THREE.MathUtils.lerp(_v1.z, gz, gatherP);
         const len = Math.hypot(fx, fy, fz) || 1;
-        const targetLen = THREE.MathUtils.lerp(activeRadius, rSph, gatherP) + Math.sin(gatherP * Math.PI) * 1.8;
+        const targetLen = THREE.MathUtils.lerp(curRx, rSph, gatherP) + Math.sin(gatherP * Math.PI) * 1.8;
         const scaleR = targetLen / len;
 
         item.worldPos.set(fx * scaleR, fy * scaleR, fz * scaleR);
       } else {
-        item.worldPos.set(orbitX, orbitY, orbitZ);
+        item.worldPos.copy(_v1);
       }
 
       item.group.position.copy(item.worldPos);
 
-      const targetFocus = inFinale ? arrivalGlow : i === activePhotoIdx ? photoFocusWeight : 0;
-      item.focusAmount = THREE.MathUtils.damp(item.focusAmount, targetFocus, 4.5, dt);
+      // Focus amount (Scene 2 glide, Scene 3 Lyricode beam, or Finale arrival)
+      const targetFocus = inFinale
+        ? arrivalGlow
+        : inLyricode
+          ? i === activePhotoIdx
+            ? photoFocusWeight
+            : 0
+          : item.glideAmount;
+      item.focusAmount = THREE.MathUtils.damp(item.focusAmount, targetFocus, 4.2, dt);
 
-      const sphereScale = isPortrait ? 0.96 : 1.06;
+      // Natural 3D scale (kept moderate in Lyricode so photo never overwhelms or covers lyrics!)
+      const sphereScale = isPortrait ? 0.94 : 1.04;
       const baseScale = inFinale
-        ? THREE.MathUtils.lerp(1.02, sphereScale, gatherP)
-        : 1.0 + item.focusAmount * 0.26;
+        ? THREE.MathUtils.lerp(1.0, sphereScale, gatherP)
+        : inLyricode
+          ? 1.0 + item.focusAmount * 0.16
+          : 1.0 + item.focusAmount * 0.22;
       item.group.scale.setScalar(baseScale);
 
-      // True 3D spherical orientation: face radially outward from the Black Hole center (0, 0, 0)
-      // (with safe pole-up reference near top/bottom poles so photos never gimbal-twist!)
-      _v1.copy(item.worldPos).multiplyScalar(2.0);
+      // Orientation: face radially outward from Black Hole, smoothly turning to face camera when spotlighted
+      _v4.copy(item.worldPos).multiplyScalar(2.0);
       const horizLen = Math.hypot(item.worldPos.x, item.worldPos.z);
       if (horizLen < 1.2) {
         _v2.set(Math.cos(i * goldenAngle + sphereSlowSpin), 0, Math.sin(i * goldenAngle + sphereSlowSpin)).normalize();
-        _dummyMat.lookAt(_v1, item.worldPos, _v2);
+        _dummyMat.lookAt(_v4, item.worldPos, _v2);
       } else {
-        _dummyMat.lookAt(_v1, item.worldPos, _upVec);
+        _dummyMat.lookAt(_v4, item.worldPos, _upVec);
       }
       _dummyQuat.setFromRotationMatrix(_dummyMat);
 
@@ -1597,11 +2202,37 @@ export class GalaxyExperience {
       }
       item.group.quaternion.copy(_dummyQuat);
 
+      // Subtle Depth of Field: compute distance relative to Black Hole focal plane
+      const distToCam = this.camera.position.distanceTo(item.worldPos);
+      const depthFactor = clamp01((distToCam - (camDistToOrigin - 6.0)) / 28.0);
+
+      item.photoMat.uniforms.uDepthFactor.value = inFinale ? depthFactor * 0.45 : depthFactor;
+      item.photoMat.uniforms.uFocus.value = item.focusAmount;
+      item.photoMat.uniforms.uLyricodeDim.value = inLyricode ? 1.0 : 0.0;
+
       item.haloMat.uniforms.uFocus.value = item.focusAmount;
       item.haloMat.uniforms.uTime.value = this.simTime;
+      item.haloMat.uniforms.uDepthFactor.value = depthFactor;
+
+      // Update thin radial light tether connecting Black Hole rim -> orbiting photo
+      const lenPos = item.worldPos.length() || 1;
+      const rimR = 3.1;
+      this.tetherPositions[i * 6] = (item.worldPos.x / lenPos) * rimR;
+      this.tetherPositions[i * 6 + 1] = (item.worldPos.y / lenPos) * rimR;
+      this.tetherPositions[i * 6 + 2] = (item.worldPos.z / lenPos) * rimR;
+      this.tetherPositions[i * 6 + 3] = item.worldPos.x;
+      this.tetherPositions[i * 6 + 4] = item.worldPos.y;
+      this.tetherPositions[i * 6 + 5] = item.worldPos.z;
     }
 
-    // Update Neon Light Beam mesh & comet head (only active during Scene 3 Lyricode, cleanly hidden in Finale)
+    (this.tetherLine.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    this.tetherMat.opacity = inFinale
+      ? 0.05
+      : inLyricode
+        ? 0.06
+        : (0.11 + introReveal * 0.05 + climaxEnergy * 0.24);
+
+    // Update Luminous Light Beam (only active during Scene 3 Lyricode)
     if (inLyricode && activePhotoIdx >= 0 && beamOpacity > 0.01) {
       const targetItem = this.photoItems[activePhotoIdx];
       this.updateBeamGeometry(targetItem.worldPos, beamProgress, beamOpacity);
@@ -1612,74 +2243,108 @@ export class GalaxyExperience {
     }
 
     // =========================================================================
-    // CINEMATIC CAMERA CHOREOGRAPHY + FULL ALL-DIRECTION 3D SPHERICAL ORBIT & ZOOM
-    // (Front, Right, Left, Back, Top & Bottom freely rotatable!)
+    // PHASED CINEMATIC CAMERA CHOREOGRAPHY (Audio-Synced 00:00 -> Finale)
     // =========================================================================
     if (!inLyricode && !inFinale) {
-      // SCENE 2 (00:00 -> 01:47): Far cosmic approach + full all-direction 3D orbit & zoom!
-      const approachLinear = clamp01(audioTime / TIMELINE.LYRICODE_START);
-      const approachEase = Math.pow(approachLinear, 0.85);
-      const portraitDistMult = isPortrait ? 1.18 : 1.0;
-      const baseDist = THREE.MathUtils.lerp(82.0, 22.0, approachEase) * portraitDistMult;
-      const clickPull = this.clickZoomSurge * 5.2;
-      const dist = THREE.MathUtils.clamp((baseDist - clickPull) * this.userZoom, 7.5, 130.0);
+      const portraitMult = isPortrait ? 1.2 : 1.0;
 
-      const azim = 0.28 + approachLinear * 1.15 + this.userAzimuth + (this.isDragging ? 0 : this.smoothPointerX * 0.1);
-      const basePolar = THREE.MathUtils.lerp(0.32, 0.22, approachEase);
-      const polar = THREE.MathUtils.clamp(basePolar + this.userPolar + (this.isDragging ? 0 : this.smoothPointerY * 0.04), -1.52, 1.52);
+      // Smooth multi-stage distance curve:
+      // 00:00-00:20: 56 -> 36 (approach Black Hole & rings)
+      // 00:20-00:50: 36 -> 29 (orbit showcase)
+      // 00:50-01:15: 29 -> 28 (meteors & circular light streams)
+      // 01:15-01:43: 28 -> 26 (abstract cosmic heart framing)
+      // 01:43-01:48: 26 -> 18.5 (climax pull toward Black Hole)
+      let baseDist: number;
+      let basePolar: number;
+      if (audioTime < TIMELINE.PHASE_APPROACH_END) {
+        const p = smoothstep(audioTime / TIMELINE.PHASE_APPROACH_END);
+        baseDist = THREE.MathUtils.lerp(56.0, 36.0, p);
+        basePolar = THREE.MathUtils.lerp(0.36, 0.28, p);
+      } else if (audioTime < TIMELINE.PHASE_SHOWCASE_END) {
+        const p = smoothstep((audioTime - TIMELINE.PHASE_SHOWCASE_START) / 30.0);
+        baseDist = THREE.MathUtils.lerp(36.0, 29.0, p);
+        basePolar = THREE.MathUtils.lerp(0.28, 0.24, p);
+      } else if (audioTime < TIMELINE.PHASE_HEART_START) {
+        const p = smoothstep((audioTime - TIMELINE.PHASE_METEOR_START) / 25.0);
+        baseDist = THREE.MathUtils.lerp(29.0, 28.0, p);
+        basePolar = THREE.MathUtils.lerp(0.24, 0.20, p);
+      } else if (audioTime < TIMELINE.PHASE_CLIMAX_START) {
+        const p = smoothstep((audioTime - TIMELINE.PHASE_HEART_START) / 28.0);
+        baseDist = THREE.MathUtils.lerp(28.0, 26.2, p);
+        basePolar = THREE.MathUtils.lerp(0.20, 0.14, p);
+      } else {
+        baseDist = THREE.MathUtils.lerp(26.2, 18.2, climaxP);
+        basePolar = THREE.MathUtils.lerp(0.14, 0.08, climaxP);
+      }
+
+      const clickPull = this.clickZoomSurge * 4.5;
+      const dist = THREE.MathUtils.clamp((baseDist * portraitMult - clickPull) * this.userZoom, 8.5, 95.0);
+
+      const azim =
+        0.25 +
+        audioTime * 0.014 +
+        climaxP * 0.28 +
+        this.userAzimuth +
+        (this.isDragging ? 0 : this.smoothPointerX * 0.09);
+      const polar = THREE.MathUtils.clamp(
+        basePolar + this.userPolar + (this.isDragging ? 0 : this.smoothPointerY * 0.04),
+        -1.52,
+        1.52,
+      );
 
       const horizR = Math.cos(polar) * dist;
       const elevY = Math.sin(polar) * dist;
       _targetCamPos.set(Math.sin(azim) * horizR, elevY, Math.cos(azim) * horizR);
       _targetLookAt.set(0, 0, 0);
     } else if (inFinale) {
-      // FINALE (04:12 -> end): True 3D spherical orbit around the Black Hole & 3D Photo Sphere (all directions!)
       const gatherCamBlend = smoothstep((audioTime - TIMELINE.FINALE_GATHER_START + 0.8) / 2.4);
       const baseRadius = THREE.MathUtils.lerp(
         isPortrait ? 31.0 : 25.0,
         isPortrait ? 31.5 : 24.5,
         gatherCamBlend,
       );
-      const dist = THREE.MathUtils.clamp(baseRadius * this.userZoom, 6.2, 68.0);
+      const dist = THREE.MathUtils.clamp(baseRadius * this.userZoom, 6.5, 68.0);
 
-      // Keep exact 3D sphere center (Black Hole core) as the orbit pivot so front/back/left/right/top/bottom stay perfectly centered!
       _targetLookAt.set(0, 0, 0);
-
       const baseElevAngle = THREE.MathUtils.lerp(0.18, 0.08, gatherCamBlend);
       const azim = this.userAzimuth + (this.isDragging ? 0 : this.smoothPointerX * 0.06);
-      const polar = THREE.MathUtils.clamp(baseElevAngle + this.userPolar + (this.isDragging ? 0 : this.smoothPointerY * 0.03), -1.52, 1.52);
+      const polar = THREE.MathUtils.clamp(
+        baseElevAngle + this.userPolar + (this.isDragging ? 0 : this.smoothPointerY * 0.03),
+        -1.52,
+        1.52,
+      );
 
       const horizR = Math.cos(polar) * dist;
       const camY = Math.sin(polar) * dist;
-      _targetCamPos.set(
-        Math.sin(azim) * horizR,
-        camY,
-        Math.cos(azim) * horizR,
-      );
+      _targetCamPos.set(Math.sin(azim) * horizR, camY, Math.cos(azim) * horizR);
     } else if (activePhotoIdx >= 0) {
-      // SCENE 3 (01:48 -> 04:12): Follow neon light beam from Black Hole to each Couple Photo and back
+      // SCENE 3 (01:48 -> 04:12): Follow light beam to photo; frame photo cleanly so it NEVER blocks Lyricode text!
       const targetItem = this.photoItems[activePhotoIdx];
 
-      // Black Hole scenic vantage point (respects subtle user zoom/orbit)
-      const bhAzim = 1.45 + (audioTime - TIMELINE.LYRICODE_START) * 0.032 + this.userAzimuth * 0.35;
-      const bhDist = THREE.MathUtils.clamp((isPortrait ? 25.0 : 22.0) * THREE.MathUtils.lerp(1, this.userZoom, 0.45), 11, 58);
+      const bhAzim = 1.45 + (audioTime - TIMELINE.LYRICODE_START) * 0.028 + this.userAzimuth * 0.3;
+      const bhDist = THREE.MathUtils.clamp(
+        (isPortrait ? 26.0 : 22.5) * THREE.MathUtils.lerp(1, this.userZoom, 0.4),
+        12,
+        56,
+      );
       _v1.set(
-        Math.sin(bhAzim) * bhDist + this.smoothPointerX * 0.9,
-        5.8 + Math.sin(this.simTime * 0.22) * 1.2 + this.smoothPointerY * 0.7,
+        Math.sin(bhAzim) * bhDist + this.smoothPointerX * 0.8,
+        5.5 + Math.sin(this.simTime * 0.2) * 1.1 + this.smoothPointerY * 0.6,
         Math.cos(bhAzim) * bhDist,
       );
 
-      // Intimate Photo Showcase vantage point directly in front of the active couple photo
+      // Keep comfortable distance so photo is cinematic & recognizable, never oversized or blocking lyrics
       _radialOut.copy(targetItem.worldPos).setY(0).normalize();
       _tangentRight.crossVectors(_upVec, _radialOut).normalize();
-      const closeDist = isPortrait ? 5.6 : 4.75;
-      const sideOffset = isPortrait ? 0 : -0.95;
+      const closeDist = isPortrait ? 6.8 : 5.65;
+      const sideOffset = isPortrait ? 0 : -1.25;
 
       _v2
         .copy(targetItem.worldPos)
         .addScaledVector(_radialOut, closeDist)
         .addScaledVector(_tangentRight, sideOffset);
-      _v2.y = targetItem.worldPos.y + (isPortrait ? 0.15 : 0.25);
+      // On mobile portrait, raise camera lookAt slightly so the zoomed photo frames gracefully in the LOWER half below the lyrics!
+      _v2.y = targetItem.worldPos.y + (isPortrait ? 0.65 : 0.25);
 
       _targetCamPos.lerpVectors(_v1, _v2, photoFocusWeight);
 
@@ -1690,19 +2355,22 @@ export class GalaxyExperience {
         _targetLookAt.lerpVectors(_beamStart, targetItem.worldPos, photoFocusWeight);
       }
       if (!isPortrait && photoFocusWeight > 0.05) {
-        _targetLookAt.addScaledVector(_tangentRight, -0.55 * photoFocusWeight);
+        // Shift lookAt slightly left so the photo sits cleanly on the right side beside the code
+        _targetLookAt.addScaledVector(_tangentRight, -0.95 * photoFocusWeight);
+      } else if (isPortrait && photoFocusWeight > 0.05) {
+        // Shift lookAt slightly upward so the photo sits below the upper-center Lyricode reading zone
+        _targetLookAt.y += 1.1 * photoFocusWeight;
       }
     }
 
-    // Responsive exponential damping (snappier while user actively drags/zooms)
-    const camDamp = this.isDragging ? 9.0 : inLyricode ? 2.6 : 3.6;
+    const camDamp = this.isDragging ? 8.5 : inLyricode ? 2.4 : 3.2;
     this.camera.position.x = THREE.MathUtils.damp(this.camera.position.x, _targetCamPos.x, camDamp, dt);
     this.camera.position.y = THREE.MathUtils.damp(this.camera.position.y, _targetCamPos.y, camDamp, dt);
     this.camera.position.z = THREE.MathUtils.damp(this.camera.position.z, _targetCamPos.z, camDamp, dt);
 
-    _currentLookAt.x = THREE.MathUtils.damp(_currentLookAt.x, _targetLookAt.x, 5.0, dt);
-    _currentLookAt.y = THREE.MathUtils.damp(_currentLookAt.y, _targetLookAt.y, 5.0, dt);
-    _currentLookAt.z = THREE.MathUtils.damp(_currentLookAt.z, _targetLookAt.z, 5.0, dt);
+    _currentLookAt.x = THREE.MathUtils.damp(_currentLookAt.x, _targetLookAt.x, 4.6, dt);
+    _currentLookAt.y = THREE.MathUtils.damp(_currentLookAt.y, _targetLookAt.y, 4.6, dt);
+    _currentLookAt.z = THREE.MathUtils.damp(_currentLookAt.z, _targetLookAt.z, 4.6, dt);
     this.camera.lookAt(_currentLookAt);
   }
 
@@ -1710,8 +2378,6 @@ export class GalaxyExperience {
     if (this.disposed) return;
 
     const state = this.getState();
-    // Critical anti-lag optimization: while Scene 1 rose canopy covers 100% of screen (!isEntered),
-    // render only 1 warm-up frame instead of running two heavy 3D WebGL pipelines simultaneously!
     const shouldRender = !document.hidden && (state.isEntered || !this.warmedUpWhileHidden);
 
     if (shouldRender) {

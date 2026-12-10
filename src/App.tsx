@@ -329,22 +329,22 @@ export default function App() {
           style={{ top: 'max(1rem, env(safe-area-inset-top))' }}
         >
           <div
-            className="px-4 py-1.5 sm:px-7 sm:py-2 -rotate-1 transition-transform duration-300 ease-out"
+            className="px-4 py-1.5 sm:px-7 sm:py-2 -rotate-1 transition-transform duration-300 ease-out rounded-sm"
             style={{
-              backgroundColor: 'rgba(9, 5, 24, 0.9)',
-              border: '2.5px solid #25d8ff',
+              backgroundColor: 'rgba(10, 6, 26, 0.78)',
+              border: '1.5px solid rgba(196, 168, 255, 0.55)',
               boxShadow: neonPulseBoost
-                ? '6px 6px 0px #ff2bd6, 0 0 24px rgba(37, 216, 255, 0.9), 0 0 46px rgba(255, 43, 214, 0.65)'
-                : '5px 5px 0px #ff2bd6, 0 0 16px rgba(37, 216, 255, 0.55), 0 0 32px rgba(255, 43, 214, 0.35)',
-              transform: neonPulseBoost ? 'scale(1.07) rotate(-1deg)' : 'scale(1) rotate(-1deg)',
+                ? '4px 4px 0px rgba(214, 134, 198, 0.8), 0 0 22px rgba(154, 114, 255, 0.65)'
+                : '3px 3px 0px rgba(196, 128, 188, 0.55), 0 0 16px rgba(138, 92, 255, 0.32)',
+              transform: neonPulseBoost ? 'scale(1.06) rotate(-1deg)' : 'scale(1) rotate(-1deg)',
             }}
           >
             <span
-              className="block font-extrabold text-[1.15rem] sm:text-[1.65rem] tracking-[0.06em] text-white whitespace-nowrap"
+              className="block font-extrabold text-[1.15rem] sm:text-[1.65rem] tracking-[0.06em] text-[#f7f2ff] whitespace-nowrap"
               style={{
                 fontFamily: "var(--font-sans)",
                 textShadow:
-                  '2px 2px 0px #ff2bd6, 0 0 10px #ffffff, 0 0 20px #25d8ff, 0 0 36px #ff2bd6',
+                  '1.5px 1.5px 0px rgba(196, 118, 186, 0.7), 0 0 14px rgba(168, 132, 255, 0.55)',
               }}
             >
               MyPinoyyy

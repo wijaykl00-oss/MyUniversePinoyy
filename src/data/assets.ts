@@ -8,6 +8,16 @@ export const AUDIO_SRC = '/assets/aistudio/Surat_Cinta_Untuk_Starla_556d7b73.mp3
  * 04:18 (258.4s) => Finale Phase 2: All 19 photos gather one-by-one into a complete floating gallery wall
  */
 export const TIMELINE = {
+  // Scene 2 phased choreography (00:00 -> 01:48)
+  PHASE_APPROACH_END: 20.0,
+  PHASE_SHOWCASE_START: 20.0,
+  PHASE_SHOWCASE_END: 50.0,
+  PHASE_METEOR_START: 50.0,
+  PHASE_METEOR_END: 75.0,
+  PHASE_HEART_START: 75.0,
+  PHASE_HEART_END: 103.0,
+  PHASE_CLIMAX_START: 103.0,
+  // Exact transition & Scene 3 Lyricode milestones (preserved)
   LYRICODE_TRANSITION_START: 106.4,
   LYRICODE_START: 108.0,
   PHOTO_BEAM_CYCLE_SECONDS: 7.5,
