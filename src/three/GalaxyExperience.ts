@@ -966,8 +966,8 @@ export class GalaxyExperience {
         gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
       }
     `;
-    // Bright, crisp, undistorted rounded-corner photo shader with slim luminous lavender-white border
-    // Never darkens or dims original photo colors!
+    // True-sRGB bright, crisp, undistorted rounded-corner photo shader with slim luminous lavender-white rim.
+    // Includes <colorspace_fragment> so SRGBColorSpace textures decode & re-encode accurately (never dark/linear!).
     const photoFragmentShader = `
       uniform sampler2D uMap;
       uniform float uHasMap;
@@ -986,24 +986,28 @@ export class GalaxyExperience {
         float sdf = roundedBoxSDF(p, vec2(0.49, 0.49), 0.055);
         if (sdf > 0.0) discard;
 
-        // Slim luminous white-lavender rounded border
-        float borderMask = smoothstep(-0.028, -0.008, sdf);
-        vec2 innerUv = clamp((vUv - 0.024) / 0.952, 0.0, 1.0);
+        // Slim luminous white-lavender rounded rim border (never covers photo content)
+        float borderMask = smoothstep(-0.024, -0.007, sdf);
+        vec2 innerUv = clamp((vUv - 0.02) / 0.96, 0.0, 1.0);
 
         vec3 col = uHasMap > 0.5
           ? texture2D(uMap, innerUv).rgb
-          : mix(vec3(0.28, 0.18, 0.50), vec3(0.48, 0.28, 0.66), vUv.y);
+          : mix(vec3(0.08, 0.04, 0.22), vec3(0.18, 0.08, 0.36), vUv.y);
 
-        // Preserve vibrant original exposure; subtle lift on focus, gentle balance behind Lyricode text
-        float exposure = mix(1.03, 1.10, uFocus) * (1.0 - uLyricodeDim * 0.18);
+        // Gentle natural photographic lift in linear space so faces & details pop cleanly without overexposing
+        float exposure = mix(1.18, 1.28, uFocus) * (1.0 - uLyricodeDim * 0.10);
         col *= exposure;
+        // Soft highlight protection (prevents clipping bright areas to flat white)
+        col = col / (1.0 + col * 0.06);
 
-        vec3 borderCol = mix(vec3(0.94, 0.88, 1.0), vec3(1.0, 0.82, 0.95), uFocus * 0.65 + vUv.x * 0.35);
-        col = mix(col, borderCol, borderMask * (0.85 + uFocus * 0.15));
+        // Crisp bright white-lavender rim light on the frame edge
+        vec3 borderCol = mix(vec3(0.92, 0.84, 1.0), vec3(1.0, 0.80, 0.94), uFocus * 0.6 + vUv.x * 0.35);
+        col = mix(col, borderCol, borderMask * (0.9 + uFocus * 0.1));
 
-        // Smooth antialiased rounded outer edge
+        // Smooth antialiased rounded outer edge (100% opaque photo interior)
         float edgeAlpha = 1.0 - smoothstep(-0.007, 0.0, sdf);
         gl_FragColor = vec4(col, edgeAlpha);
+        #include <colorspace_fragment>
       }
     `;
 
@@ -1036,18 +1040,21 @@ export class GalaxyExperience {
         vertexShader: photoVertexShader,
         fragmentShader: photoFragmentShader,
         transparent: true,
+        toneMapped: false,
         side: THREE.FrontSide,
       });
       this.materials.push(photoMat);
 
       const photoMesh = new THREE.Mesh(unitPlane, photoMat);
       photoMesh.position.z = 0.028;
+      photoMesh.renderOrder = 6;
       photoMesh.userData.photoIndex = index;
       group.add(photoMesh);
 
       const backMesh = new THREE.Mesh(unitPlane, photoMat);
       backMesh.position.z = -0.028;
       backMesh.rotation.y = Math.PI;
+      backMesh.renderOrder = 6;
       backMesh.userData.photoIndex = index;
       group.add(backMesh);
 
