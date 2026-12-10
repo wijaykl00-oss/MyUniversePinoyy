@@ -1,5 +1,9 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { COUPLE_PHOTOS, TIMELINE } from '../data/assets';
 import {
   createHeartSparkleTexture,
@@ -32,12 +36,10 @@ interface OrbitLayerConfig {
 }
 
 const ORBIT_LAYERS: OrbitLayerConfig[] = [
-  // Inner orbit: medium crisp photos, faster graceful motion
-  { rx: 9.4, rz: 7.3, speed: 0.088, tiltX: 0.24, tiltZ: -0.14, yAmp: 0.36, scale: 1.04 },
-  // Middle orbit: largest hero photos, clearly prominent
-  { rx: 13.6, rz: 10.6, speed: 0.058, tiltX: 0.18, tiltZ: -0.1, yAmp: 0.48, scale: 1.24 },
-  // Outer orbit: slightly smaller for natural 3D depth perspective
-  { rx: 18.2, rz: 14.0, speed: 0.038, tiltX: 0.13, tiltZ: -0.07, yAmp: 0.56, scale: 0.92 },
+  // Wide sweeping 3-layer Saturn-like ellipses filling the entire viewport (left edge to right edge)
+  { rx: 12.8, rz: 8.2, speed: 0.082, tiltX: 0.22, tiltZ: -0.06, yAmp: 0.42, scale: 1.06 },
+  { rx: 18.6, rz: 12.0, speed: 0.054, tiltX: 0.16, tiltZ: -0.04, yAmp: 0.54, scale: 1.24 },
+  { rx: 24.8, rz: 16.0, speed: 0.036, tiltX: 0.11, tiltZ: -0.02, yAmp: 0.65, scale: 0.96 },
 ];
 
 interface OrbitPhotoItem {
@@ -301,6 +303,8 @@ function createWormholeFunnelGeometry(
 export class GalaxyExperience {
   private container: HTMLElement;
   private renderer: THREE.WebGLRenderer;
+  private composer: EffectComposer | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
   private envRT: THREE.WebGLRenderTarget | null = null;
@@ -333,6 +337,8 @@ export class GalaxyExperience {
   // 2-Way Einstein-Rosen Bridge (Spacetime Wormhole Funnels)
   private wormholeGroup = new THREE.Group();
   private wormholeMat!: THREE.ShaderMaterial;
+  private wormholeCoreMat!: THREE.ShaderMaterial;
+  private backdropMat!: THREE.ShaderMaterial;
 
   // Deep-space cosmic atmosphere
   private starMat!: THREE.ShaderMaterial;
@@ -446,8 +452,8 @@ export class GalaxyExperience {
 
     const w = Math.max(1, container.clientWidth);
     const h = Math.max(1, container.clientHeight);
-    this.camera = new THREE.PerspectiveCamera(w < h ? 55 : 45, w / h, 0.1, 440);
-    this.camera.position.set(0, 11, w < h ? 42 : 35);
+    this.camera = new THREE.PerspectiveCamera(w < h ? 58 : 48, w / h, 0.1, 460);
+    this.camera.position.set(0, 9.5, w < h ? 38 : 30);
     this.camera.lookAt(0, 0, 0);
 
     this.renderer = new THREE.WebGLRenderer({
@@ -456,13 +462,32 @@ export class GalaxyExperience {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.14;
+    this.renderer.toneMappingExposure = 1.16;
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : this.profile.maxPixelRatio);
     this.renderer.setSize(w, h);
     this.renderer.domElement.style.display = 'block';
     this.renderer.domElement.style.width = '100%';
     this.renderer.domElement.style.height = '100%';
     container.appendChild(this.renderer.domElement);
+
+    // Real selective UnrealBloomPass post-processing (desktop & non-low-end mobile) so Heart Black Hole,
+    // accretion disk, wormhole, and pink orbit rings genuinely glow without blowing out photo cards!
+    if (!this.isSoftwareGl && !this.profile.isLowEnd) {
+      const composer = new EffectComposer(this.renderer);
+      composer.setPixelRatio(this.profile.isMobile ? Math.min(1.1, this.profile.maxPixelRatio) : this.profile.maxPixelRatio);
+      composer.setSize(w, h);
+      composer.addPass(new RenderPass(this.scene, this.camera));
+      const bloom = new UnrealBloomPass(
+        new THREE.Vector2(w, h),
+        this.profile.isMobile ? 0.52 : 0.72, // luminous cinematic bloom strength
+        0.58, // smooth radial spread
+        0.84, // high threshold so ONLY HDR emissive glow blooms, keeping photo cards razor-sharp!
+      );
+      composer.addPass(bloom);
+      composer.addPass(new OutputPass());
+      this.composer = composer;
+      this.bloomPass = bloom;
+    }
 
     // Desktop gets studio PMREM reflections; mobile uses crisp direct cosmic lights (zero IBL cost)
     if (!this.profile.isMobile) {
@@ -478,7 +503,7 @@ export class GalaxyExperience {
     const key = new THREE.DirectionalLight(0xffeaf8, this.profile.isMobile ? 1.5 : 1.35);
     key.position.set(16, 22, 18);
     this.scene.add(key);
-    const coreLight = new THREE.PointLight(0x9e6cff, 2.9, 50, 1.5);
+    const coreLight = new THREE.PointLight(0xff66c4, 3.4, 56, 1.4);
     coreLight.position.set(0, 0, 0);
     this.scene.add(coreLight);
 
@@ -486,6 +511,7 @@ export class GalaxyExperience {
     const heartTex = createHeartSparkleTexture(64);
     this.textures.push(glowTex, heartTex);
 
+    this.buildCosmicNebulaBackdrop();
     this.buildStarfieldAndDust(glowTex);
     this.buildNebulaClouds();
     this.buildBlackHole(heartTex);
@@ -525,6 +551,86 @@ export class GalaxyExperience {
     this.renderer.domElement.addEventListener('webglcontextlost', this.boundContextLost);
 
     this.tick();
+  }
+
+  /**
+   * Procedural deep-space cosmic nebula & sweeping golden-pink stardust arc backdrop.
+   * Eliminates plain flat background while costing only 1 GPU draw call.
+   */
+  private buildCosmicNebulaBackdrop(): void {
+    const geo = new THREE.SphereGeometry(290, 32, 24);
+    this.geometries.push(geo);
+
+    this.backdropMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+      },
+      vertexShader: `
+        varying vec3 vDir;
+        void main() {
+          vDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        varying vec3 vDir;
+
+        float hash(vec2 p) {
+          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+        }
+        float noise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(hash(i), hash(i + vec2(1.0, 0.0)), u.x),
+            mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }
+        float fbm(vec2 p) {
+          float v = 0.0;
+          float a = 0.5;
+          for (int i = 0; i < 4; i++) {
+            v += a * noise(p);
+            p *= 2.05;
+            a *= 0.5;
+          }
+          return v;
+        }
+
+        void main() {
+          vec2 uv = vec2(atan(vDir.z, vDir.x) * 0.65, vDir.y * 2.2);
+          float n1 = fbm(uv * 2.2 + vec2(uTime * 0.012, -uTime * 0.008));
+          float n2 = fbm(uv * 4.4 - vec2(uTime * 0.015, uTime * 0.01));
+
+          // Sweeping diagonal galactic band (matches reference image pink-purple-gold cosmic arcs)
+          float bandCoord = vDir.y - vDir.x * 0.32 + sin(vDir.z * 2.5) * 0.14;
+          float band = exp(-abs(bandCoord) * 3.6);
+          float goldArc = exp(-abs(bandCoord - 0.18 * sin(vDir.x * 3.2)) * 11.0) * smoothstep(0.35, 0.85, n2);
+
+          vec3 voidCol = vec3(0.025, 0.012, 0.065);
+          vec3 deepBlue = vec3(0.06, 0.05, 0.19);
+          vec3 darkMagenta = vec3(0.28, 0.06, 0.28);
+          vec3 neonPink = vec3(0.62, 0.16, 0.44);
+          vec3 roseGold = vec3(0.86, 0.54, 0.42);
+
+          vec3 col = mix(voidCol, deepBlue, smoothstep(0.25, 0.8, n1) * 0.75);
+          col = mix(col, darkMagenta, smoothstep(0.32, 0.78, n1 * 0.7 + n2 * 0.3) * (0.45 + 0.55 * band));
+          col += neonPink * pow(smoothstep(0.42, 0.85, n2), 1.6) * band * 0.52;
+          col += roseGold * goldArc * 0.48;
+
+          gl_FragColor = vec4(col, 1.0);
+        }
+      `,
+      side: THREE.BackSide,
+      depthWrite: false,
+    });
+    this.materials.push(this.backdropMat);
+
+    const mesh = new THREE.Mesh(geo, this.backdropMat);
+    this.scene.add(mesh);
   }
 
   private buildStarfieldAndDust(glowTex: THREE.CanvasTexture): void {
@@ -741,7 +847,8 @@ export class GalaxyExperience {
   }
 
   private buildBlackHole(heartTex: THREE.CanvasTexture): void {
-    this.blackHoleGroup.scale.setScalar(1.18);
+    // Dominant, majestic 3D Heart Black Hole centerpiece matching reference scale!
+    this.blackHoleGroup.scale.setScalar(1.72);
 
     // 1. 3D Sculpted Heart-Shaped Singularity (pitch-black core + blazing neon pink/magenta/rose-gold Fresnel rim)
     const coreGeo = create3DHeartGeometry(0.145, this.profile.isMobile ? 20 : 32);
@@ -789,11 +896,11 @@ export class GalaxyExperience {
     this.heartCoreMesh.renderOrder = 2;
     this.blackHoleGroup.add(this.heartCoreMesh);
 
-    // 2. Relativistic Swirling Accretion Disk (Neon Pink, Magenta & Rose-Gold slicing around the 3D Heart)
+    // 2. Wide, Layered 3D Interstellar-style Swirling Accretion Disk slicing across the 3D Heart waist
     const diskGeo = new THREE.RingGeometry(
-      2.35,
-      9.8,
-      this.profile.isMobile ? 64 : 120,
+      1.95,
+      8.8,
+      this.profile.isMobile ? 64 : 128,
       this.profile.isMobile ? 14 : 28,
     );
     diskGeo.rotateX(-Math.PI / 2);
@@ -835,36 +942,36 @@ export class GalaxyExperience {
         }
         void main() {
           float r = length(vPos.xz);
-          float normR = clamp((r - 2.35) / (9.8 - 2.35), 0.0, 1.0);
+          float normR = clamp((r - 1.95) / (8.8 - 1.95), 0.0, 1.0);
           float angle = atan(vPos.z, vPos.x);
 
-          float speed = 0.55 + 1.65 / (normR + 0.25);
-          float swirl = angle + uTime * speed * 0.42 + (1.0 - normR) * 5.4;
+          float speed = 0.65 + 1.85 / (normR + 0.22);
+          float swirl = angle + uTime * speed * 0.45 + (1.0 - normR) * 6.2;
 
-          float f1 = noise(vec2(normR * 12.0 - uTime * 0.34, sin(swirl * 2.0) * 1.8 + cos(swirl * 3.0) * 1.4));
-          float f2 = noise(vec2(normR * 24.0 + uTime * 0.22, cos(swirl * 5.0) * 2.0));
-          float rings = 0.58 + 0.42 * sin(normR * 32.0 - uTime * 1.4 + f1 * 4.2);
-          float plasma = clamp((f1 * 0.58 + f2 * 0.42) * rings * 1.42, 0.0, 1.45);
+          float f1 = noise(vec2(normR * 13.0 - uTime * 0.38, sin(swirl * 2.0) * 1.9 + cos(swirl * 3.0) * 1.5));
+          float f2 = noise(vec2(normR * 26.0 + uTime * 0.25, cos(swirl * 5.0) * 2.2));
+          float rings = 0.54 + 0.46 * sin(normR * 38.0 - uTime * 1.7 + f1 * 4.5);
+          float plasma = clamp((f1 * 0.58 + f2 * 0.42) * rings * 1.55, 0.0, 1.65);
 
-          float innerFade = smoothstep(0.0, 0.07, normR);
-          float outerFade = pow(1.0 - normR, 1.75);
-          float innerPhotonBoost = exp(-normR * 10.0) * 1.75;
-          float doppler = 0.82 + 0.26 * cos(angle + 0.5);
+          float innerFade = smoothstep(0.0, 0.06, normR);
+          float outerFade = pow(1.0 - normR, 1.55);
+          float innerPhotonBoost = exp(-normR * 8.5) * 2.15;
+          float doppler = 0.84 + 0.28 * cos(angle + 0.4);
 
-          // Neon Pink, Magenta & Rose-Gold glowing accretion disk
-          vec3 colRoseGold = vec3(1.0, 0.88, 0.80);
-          vec3 colNeonPink = vec3(1.0, 0.32, 0.72);
-          vec3 colMagenta = vec3(0.84, 0.16, 0.86);
-          vec3 colDeepViolet = vec3(0.38, 0.10, 0.62);
+          // Blazing white-hot core -> neon pink -> warm rose-gold -> vivid magenta (triggers selective bloom!)
+          vec3 colWhiteHot = vec3(1.55, 1.42, 1.36);
+          vec3 colRoseGold = vec3(1.35, 0.92, 0.78);
+          vec3 colNeonPink = vec3(1.32, 0.34, 0.82);
+          vec3 colMagenta = vec3(0.95, 0.16, 0.92);
 
-          vec3 col = mix(colRoseGold, colNeonPink, smoothstep(0.0, 0.28, normR));
-          col = mix(col, colMagenta, smoothstep(0.24, 0.65, normR));
-          col = mix(col, colDeepViolet, smoothstep(0.62, 1.0, normR));
+          vec3 col = mix(colWhiteHot, colRoseGold, smoothstep(0.0, 0.22, normR));
+          col = mix(col, colNeonPink, smoothstep(0.20, 0.55, normR));
+          col = mix(col, colMagenta, smoothstep(0.55, 1.0, normR));
 
-          float energy = (plasma * 0.94 + innerPhotonBoost) * innerFade * outerFade * doppler;
-          float boost = 1.0 + uPulse * 1.2 + uHover * 0.3 + uTransition * 0.9;
+          float energy = (plasma * 0.96 + innerPhotonBoost) * innerFade * outerFade * doppler;
+          float boost = 1.0 + uPulse * 1.25 + uHover * 0.3 + uTransition * 0.9;
 
-          gl_FragColor = vec4(col * energy * boost * 1.42, clamp(energy * boost * 0.95, 0.0, 0.98));
+          gl_FragColor = vec4(col * energy * boost * 1.38, clamp(energy * boost * 0.95, 0.0, 0.98));
         }
       `,
       transparent: true,
@@ -873,14 +980,25 @@ export class GalaxyExperience {
       blending: THREE.AdditiveBlending,
     });
     this.materials.push(this.accretionMat);
+
+    // Primary horizontal Interstellar accretion disk
     const diskMesh = new THREE.Mesh(diskGeo, this.accretionMat);
-    diskMesh.rotation.z = -0.06;
-    diskMesh.rotation.x = 0.14;
+    diskMesh.rotation.z = -0.05;
+    diskMesh.rotation.x = 0.18;
     diskMesh.renderOrder = 3;
     this.blackHoleGroup.add(diskMesh);
 
-    // 3. Heart-Contour Luminous Photon Halo & Gravitational Rays (Exact 2D Heart SDF)
-    const lensGeo = new THREE.PlaneGeometry(14.5, 14.5);
+    // Secondary slightly tilted outer swirling plasma layer for rich 3D volumetric thickness
+    const diskMesh2 = new THREE.Mesh(diskGeo, this.accretionMat);
+    diskMesh2.scale.set(1.16, 1.0, 1.16);
+    diskMesh2.rotation.z = 0.09;
+    diskMesh2.rotation.x = 0.28;
+    diskMesh2.rotation.y = 1.4;
+    diskMesh2.renderOrder = 3;
+    this.blackHoleGroup.add(diskMesh2);
+
+    // 3. Heart-Contour Blazing Photon Halo + Volumetric Light Rays / Lens Flare fanning behind the Heart
+    const lensGeo = new THREE.PlaneGeometry(16.5, 16.5);
     this.geometries.push(lensGeo);
     this.lensingMat = new THREE.ShaderMaterial({
       uniforms: {
@@ -905,7 +1023,6 @@ export class GalaxyExperience {
 
         float dot2(vec2 v) { return dot(v, v); }
 
-        // Exact Inigo Quilez 2D Heart Signed Distance Function
         float sdHeart(vec2 p) {
           p.x = abs(p.x);
           if (p.y + p.x > 1.0) {
@@ -918,38 +1035,37 @@ export class GalaxyExperience {
         }
 
         void main() {
-          // Center and scale UV to match the 3D Heart Singularity contour
-          vec2 p = (vUv - 0.5) * 3.15;
+          vec2 p = (vUv - 0.5) * 3.45;
           p.y += 0.56;
 
           float d = sdHeart(p);
           float ang = atan(p.y - 0.45, p.x);
 
-          // Blazing neon pink / rose-gold concentric photon rings hugging the heart contour
-          float ring1 = exp(-abs(d - 0.035) * 28.0) * 1.45;
-          float ring2 = exp(-abs(d - 0.14) * 16.0) * 0.85;
-          float outerGlow = exp(-max(0.0, d) * 4.2) * smoothstep(-0.04, 0.04, d) * 0.65;
+          // Intense concentric white-rose-pink photon rings hugging the 3D Heart silhouette
+          float ring1 = exp(-abs(d - 0.03) * 26.0) * 1.85;
+          float ring2 = exp(-abs(d - 0.13) * 14.0) * 1.15;
+          float ring3 = exp(-abs(d - 0.25) * 10.0) * 0.65;
+          float outerGlow = exp(-max(0.0, d) * 3.2) * smoothstep(-0.04, 0.04, d) * 0.85;
 
-          // Radiant pink gravitational light rays fanning out around the heart
-          float rays = pow(0.5 + 0.5 * sin(ang * 7.0 - uTime * 1.2), 3.0)
-                     * exp(-max(0.0, d) * 2.6) * smoothstep(0.0, 0.12, d) * 0.34;
-          float shimmer = 0.88 + 0.12 * sin(ang * 5.0 + uTime * 2.1);
+          // Dramatic radial light rays / lens flare streaks shooting out from behind the heart
+          float rayA = pow(0.5 + 0.5 * sin(ang * 6.0 - uTime * 0.8), 6.0);
+          float rayB = pow(0.5 + 0.5 * cos(ang * 10.0 + uTime * 1.1), 8.0);
+          float rays = (rayA * 0.85 + rayB * 0.55) * exp(-max(0.0, d) * 1.9) * smoothstep(0.0, 0.14, d);
+          float shimmer = 0.9 + 0.1 * sin(ang * 5.0 + uTime * 2.0);
 
-          vec3 colRoseGold = vec3(1.0, 0.86, 0.78);
-          vec3 colPink = vec3(1.0, 0.32, 0.74);
-          vec3 colMagenta = vec3(0.86, 0.18, 0.92);
+          vec3 colWhiteRose = vec3(1.5, 1.32, 1.24);
+          vec3 colPink = vec3(1.35, 0.32, 0.78);
+          vec3 colMagenta = vec3(1.0, 0.18, 0.98);
 
-          vec3 col = mix(colPink, colMagenta, 0.45 + 0.35 * sin(ang * 2.0 + uTime * 0.6));
-          col = mix(col, colRoseGold, clamp(ring1 * 0.72, 0.0, 1.0));
+          vec3 col = mix(colPink, colMagenta, 0.42 + 0.35 * sin(ang * 2.0 + uTime * 0.6));
+          col = mix(col, colWhiteRose, clamp(ring1 * 0.65 + rays * 0.45, 0.0, 1.0));
 
-          float intensity = (ring1 + ring2 + outerGlow + rays) * shimmer;
-          // Keep interior of heart singularity dark
-          intensity *= smoothstep(-0.03, 0.02, d);
-          // Smooth radial outer fade
-          intensity *= smoothstep(1.5, 0.85, length(vUv - 0.5) * 2.0);
+          float intensity = (ring1 + ring2 + ring3 + outerGlow + rays * 0.75) * shimmer;
+          intensity *= smoothstep(-0.025, 0.02, d);
+          intensity *= smoothstep(1.65, 0.82, length(vUv - 0.5) * 2.0);
 
-          float boost = 1.0 + uPulse * 1.25 + uHover * 0.35 + uTransition * 0.95;
-          gl_FragColor = vec4(col * intensity * boost, clamp(intensity * boost * 0.92, 0.0, 0.96));
+          float boost = 1.0 + uPulse * 1.3 + uHover * 0.35 + uTransition * 0.95;
+          gl_FragColor = vec4(col * intensity * boost, clamp(intensity * boost * 0.95, 0.0, 0.98));
         }
       `,
       transparent: true,
@@ -1111,28 +1227,31 @@ export class GalaxyExperience {
   }
 
   /**
-   * 2-Way Einstein-Rosen Bridge / Spacetime Wormhole piercing directly through the 3D Heart Black Hole:
-   * - Funnel A curves deep toward back upper-right
-   * - Funnel B curves forward toward front lower-left
+   * Prominent 2-Way Einstein-Rosen Bridge / Twisted Spacetime Wormhole piercing right through the 3D Heart:
+   * - Upper-right funnel curves sweeping into back upper-right
+   * - Lower-left funnel curves sweeping into front lower-left
+   * Double-layered (outer twisted grid + inner glowing vortex core) & aligned cleanly to camera azimuth!
    */
   private buildWormholeBridge(): void {
-    const lengthSegs = this.profile.isMobile ? 28 : 44;
-    const radialSegs = this.profile.isMobile ? 22 : 34;
+    const lengthSegs = this.profile.isMobile ? 32 : 48;
+    const radialSegs = this.profile.isMobile ? 24 : 38;
 
     const upperCurve = new THREE.QuadraticBezierCurve3(
-      new THREE.Vector3(0.4, 0.6, -0.3),
-      new THREE.Vector3(4.2, 4.4, -3.4),
-      new THREE.Vector3(11.8, 10.6, -9.8),
+      new THREE.Vector3(0.5, 0.8, -0.4),
+      new THREE.Vector3(5.6, 6.2, -3.2),
+      new THREE.Vector3(14.5, 14.2, -8.5),
     );
     const lowerCurve = new THREE.QuadraticBezierCurve3(
-      new THREE.Vector3(-0.4, -0.6, 0.3),
-      new THREE.Vector3(-4.2, -4.4, 3.4),
-      new THREE.Vector3(-11.4, -10.2, 9.2),
+      new THREE.Vector3(-0.5, -0.8, 0.4),
+      new THREE.Vector3(-5.6, -6.2, 3.2),
+      new THREE.Vector3(-14.2, -13.8, 8.2),
     );
 
-    const upperGeo = createWormholeFunnelGeometry(upperCurve, lengthSegs, radialSegs, 0.68, 5.2);
-    const lowerGeo = createWormholeFunnelGeometry(lowerCurve, lengthSegs, radialSegs, 0.68, 5.0);
-    this.geometries.push(upperGeo, lowerGeo);
+    const upperGeo = createWormholeFunnelGeometry(upperCurve, lengthSegs, radialSegs, 1.05, 7.6);
+    const lowerGeo = createWormholeFunnelGeometry(lowerCurve, lengthSegs, radialSegs, 1.05, 7.4);
+    const upperCoreGeo = createWormholeFunnelGeometry(upperCurve, lengthSegs, radialSegs, 0.55, 4.4);
+    const lowerCoreGeo = createWormholeFunnelGeometry(lowerCurve, lengthSegs, radialSegs, 0.55, 4.2);
+    this.geometries.push(upperGeo, lowerGeo, upperCoreGeo, lowerCoreGeo);
 
     this.wormholeMat = new THREE.ShaderMaterial({
       uniforms: {
@@ -1162,34 +1281,30 @@ export class GalaxyExperience {
           float t = vUv.x;
           float angle = vUv.y;
 
-          // Swirling spacetime coordinate warp
-          float twist = angle * 6.28318 + t * 5.2 - uTime * 1.15;
+          // Deep twisted spacetime vortex coordinates
+          float twist = angle * 6.28318 + t * 6.8 - uTime * 1.45;
+          float longFibers = pow(abs(sin(twist * 6.0)), 10.0);
+          float energyRings = pow(abs(sin(t * 32.0 - uTime * 2.8)), 7.0);
+          float swirlMist = 0.45 + 0.55 * sin(twist * 3.0 + t * 18.0 - uTime * 2.1);
 
-          // Curved spacetime grid fibers (longitudinal + concentric energy rings)
-          float longFibers = pow(abs(sin(twist * 5.0)), 14.0);
-          float energyRings = pow(abs(sin(t * 28.0 - uTime * 2.4)), 10.0);
-          float fineSwirl = 0.5 + 0.5 * sin(twist * 3.0 + t * 14.0 - uTime * 1.8);
-
-          // Soft Fresnel edge illumination so funnel looks authentically volumetric 3D
           float ndotv = abs(dot(normalize(vNormal), normalize(vViewPos)));
-          float rim = pow(1.0 - ndotv, 1.65);
+          float rim = pow(1.0 - ndotv, 1.25);
 
-          // Smooth fade at throat (heart center) and wide cosmic mouth
-          float throatFade = smoothstep(0.0, 0.14, t);
-          float mouthFade = 1.0 - smoothstep(0.68, 1.0, t);
+          float throatFade = smoothstep(0.0, 0.10, t);
+          float mouthFade = 1.0 - smoothstep(0.65, 1.0, t);
           float envelope = throatFade * mouthFade;
 
-          vec3 colViolet = vec3(0.56, 0.24, 0.96);
-          vec3 colPink = vec3(1.0, 0.36, 0.80);
-          vec3 colWhite = vec3(1.0, 0.90, 0.98);
+          vec3 colViolet = vec3(0.74, 0.30, 1.28);
+          vec3 colPink = vec3(1.28, 0.42, 0.96);
+          vec3 colWhite = vec3(1.4, 1.22, 1.38);
 
-          vec3 col = mix(colViolet, colPink, 0.45 + 0.35 * sin(t * 6.0 - uTime * 0.9));
+          vec3 col = mix(colViolet, colPink, 0.45 + 0.35 * sin(t * 6.0 - uTime));
           col = mix(col, colWhite, clamp((longFibers + energyRings) * 0.55, 0.0, 1.0));
 
-          float energy = (0.22 * rim + longFibers * 0.55 + energyRings * 0.62 + fineSwirl * 0.14) * envelope;
-          float boost = 1.0 + uPulse * 0.85;
+          float energy = (0.38 * rim + longFibers * 0.78 + energyRings * 0.82 + swirlMist * 0.22) * envelope;
+          float boost = 1.0 + uPulse * 0.95;
 
-          gl_FragColor = vec4(col * energy * boost * 1.25, clamp(energy * boost * 0.82, 0.0, 0.88));
+          gl_FragColor = vec4(col * energy * boost * 1.22, clamp(energy * boost * 0.88, 0.0, 0.94));
         }
       `,
       transparent: true,
@@ -1197,13 +1312,49 @@ export class GalaxyExperience {
       side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
     });
-    this.materials.push(this.wormholeMat);
+
+    this.wormholeCoreMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uPulse: { value: 0 },
+      },
+      vertexShader: `
+        varying vec2 vUv;
+        void main() {
+          vUv = uv;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform float uPulse;
+        varying vec2 vUv;
+        void main() {
+          float t = vUv.x;
+          float twist = vUv.y * 6.28318 - t * 8.0 + uTime * 2.0;
+          float streams = pow(0.5 + 0.5 * sin(twist * 4.0), 4.0);
+          float env = smoothstep(0.0, 0.12, t) * (1.0 - smoothstep(0.58, 1.0, t));
+          vec3 col = mix(vec3(1.3, 0.45, 0.95), vec3(0.85, 0.45, 1.35), t);
+          float e = (0.28 + streams * 0.72) * env * (1.0 + uPulse * 0.8);
+          gl_FragColor = vec4(col * e, clamp(e * 0.65, 0.0, 0.8));
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    });
+    this.materials.push(this.wormholeMat, this.wormholeCoreMat);
 
     const upperMesh = new THREE.Mesh(upperGeo, this.wormholeMat);
     const lowerMesh = new THREE.Mesh(lowerGeo, this.wormholeMat);
-    upperMesh.renderOrder = 1;
-    lowerMesh.renderOrder = 1;
-    this.wormholeGroup.add(upperMesh, lowerMesh);
+    const upperCore = new THREE.Mesh(upperCoreGeo, this.wormholeCoreMat);
+    const lowerCore = new THREE.Mesh(lowerCoreGeo, this.wormholeCoreMat);
+    upperMesh.renderOrder = 2;
+    lowerMesh.renderOrder = 2;
+    upperCore.renderOrder = 2;
+    lowerCore.renderOrder = 2;
+    this.wormholeGroup.add(upperMesh, lowerMesh, upperCore, lowerCore);
     this.scene.add(this.wormholeGroup);
   }
 
@@ -1275,9 +1426,9 @@ export class GalaxyExperience {
     });
     this.materials.push(frameMat);
 
-    // 1. Luminous soft-pink elliptical orbit guide rings for each of the 3 Saturn-like layers
-    const ringSegs = this.profile.isMobile ? 72 : 120;
-    const guideColors = [0xff8cd6, 0xe87ae8, 0xc984ff];
+    // 1. Glowing pink-magenta elliptical orbit guide rings spanning widely across the screen
+    const ringSegs = this.profile.isMobile ? 72 : 128;
+    const guideColors = [0xff72cc, 0xff54be, 0xd868ff];
     ORBIT_LAYERS.forEach((layer, li) => {
       const pts: number[] = [];
       for (let s = 0; s < ringSegs; s++) {
@@ -1292,7 +1443,7 @@ export class GalaxyExperience {
       const gMat = new THREE.LineBasicMaterial({
         color: guideColors[li % guideColors.length],
         transparent: true,
-        opacity: li === 0 ? 0.44 : li === 1 ? 0.36 : 0.28,
+        opacity: li === 0 ? 0.72 : li === 1 ? 0.62 : 0.48,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
       });
@@ -1355,9 +1506,11 @@ export class GalaxyExperience {
         col = mix(col, borderCol, borderMask * (0.9 + uFocus * 0.1));
 
         // Smooth antialiased rounded outer edge (100% opaque photo interior)
+        // Soft-clamp below bloom threshold when EffectComposer is active so photos stay crisp & unbloomed!
         float edgeAlpha = 1.0 - smoothstep(-0.007, 0.0, sdf);
+        ${this.composer ? 'col = min(col, vec3(0.82));' : ''}
         gl_FragColor = vec4(col, edgeAlpha);
-        #include <colorspace_fragment>
+        ${this.composer ? '' : '#include <colorspace_fragment>'}
       }
     `;
 
@@ -2226,6 +2379,12 @@ export class GalaxyExperience {
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h);
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : this.profile.maxPixelRatio);
+    if (this.composer) {
+      this.composer.setSize(w, h);
+    }
+    if (this.bloomPass) {
+      this.bloomPass.setSize(w, h);
+    }
     const pr = this.renderer.getPixelRatio();
     this.starMat.uniforms.uPixelRatio.value = pr;
     this.dustMat.uniforms.uPixelRatio.value = pr;
@@ -2360,6 +2519,11 @@ export class GalaxyExperience {
 
     this.wormholeMat.uniforms.uTime.value = this.simTime;
     this.wormholeMat.uniforms.uPulse.value = this.clickPulse + climaxEnergy * 0.7;
+    this.wormholeCoreMat.uniforms.uTime.value = this.simTime;
+    this.wormholeCoreMat.uniforms.uPulse.value = this.clickPulse + climaxEnergy * 0.7;
+    // Keep 2-way wormhole aligned diagonally relative to camera azimuth so upper-right & lower-left funnels stay iconic!
+    this.wormholeGroup.rotation.y = Math.atan2(this.camera.position.x, this.camera.position.z);
+    this.backdropMat.uniforms.uTime.value = this.simTime;
 
     // Update stars, volumetric dust & slow-drifting nebulae
     this.starMat.uniforms.uTime.value = this.simTime;
@@ -2454,11 +2618,11 @@ export class GalaxyExperience {
       this.heartPoints.rotation.y = Math.atan2(this.camera.position.x, this.camera.position.z);
     }
 
-    // Update elliptical orbit guide rings opacity
+    // Update glowing pink-magenta elliptical orbit guide rings opacity
     for (let i = 0; i < this.orbitGuideMats.length; i++) {
-      const baseOp = i === 0 ? 0.42 : i === 1 ? 0.35 : 0.26;
+      const baseOp = i === 0 ? 0.68 : i === 1 ? 0.58 : 0.44;
       this.orbitGuideMats[i].opacity =
-        baseOp * introReveal * (inFinale ? 0.25 : inLyricode ? 0.35 : 1.0 + climaxEnergy * 0.9);
+        baseOp * introReveal * (inFinale ? 0.25 : inLyricode ? 0.35 : 1.0 + climaxEnergy * 0.8);
       const ringScale = 1.0 - climaxEnergy * 0.16;
       this.orbitGuideLines[i].scale.setScalar(ringScale);
     }
@@ -2687,28 +2851,28 @@ export class GalaxyExperience {
     if (!inLyricode && !inFinale) {
       const portraitMult = isPortrait ? 1.2 : 1.0;
 
-      // Closer, richer framing from 00:00 so the Black Hole & all 3 photo rings fill the view majestically!
+      // Close, dramatic framing so the large Heart Black Hole, 2-way Wormhole & wide photo orbits fill the screen!
       let baseDist: number;
       let basePolar: number;
       if (audioTime < TIMELINE.PHASE_APPROACH_END) {
         const p = smoothstep(audioTime / TIMELINE.PHASE_APPROACH_END);
-        baseDist = THREE.MathUtils.lerp(36.0, 26.5, p);
-        basePolar = THREE.MathUtils.lerp(0.36, 0.28, p);
+        baseDist = THREE.MathUtils.lerp(31.0, 25.0, p);
+        basePolar = THREE.MathUtils.lerp(0.32, 0.25, p);
       } else if (audioTime < TIMELINE.PHASE_SHOWCASE_END) {
         const p = smoothstep((audioTime - TIMELINE.PHASE_SHOWCASE_START) / 30.0);
-        baseDist = THREE.MathUtils.lerp(26.5, 23.5, p);
-        basePolar = THREE.MathUtils.lerp(0.28, 0.24, p);
+        baseDist = THREE.MathUtils.lerp(25.0, 23.0, p);
+        basePolar = THREE.MathUtils.lerp(0.25, 0.22, p);
       } else if (audioTime < TIMELINE.PHASE_HEART_START) {
         const p = smoothstep((audioTime - TIMELINE.PHASE_METEOR_START) / 25.0);
-        baseDist = THREE.MathUtils.lerp(23.5, 22.8, p);
-        basePolar = THREE.MathUtils.lerp(0.24, 0.20, p);
+        baseDist = THREE.MathUtils.lerp(23.0, 22.0, p);
+        basePolar = THREE.MathUtils.lerp(0.22, 0.18, p);
       } else if (audioTime < TIMELINE.PHASE_CLIMAX_START) {
         const p = smoothstep((audioTime - TIMELINE.PHASE_HEART_START) / 28.0);
-        baseDist = THREE.MathUtils.lerp(22.8, 21.5, p);
-        basePolar = THREE.MathUtils.lerp(0.20, 0.14, p);
+        baseDist = THREE.MathUtils.lerp(22.0, 20.5, p);
+        basePolar = THREE.MathUtils.lerp(0.18, 0.13, p);
       } else {
-        baseDist = THREE.MathUtils.lerp(21.5, 16.5, climaxP);
-        basePolar = THREE.MathUtils.lerp(0.14, 0.08, climaxP);
+        baseDist = THREE.MathUtils.lerp(20.5, 16.0, climaxP);
+        basePolar = THREE.MathUtils.lerp(0.13, 0.08, climaxP);
       }
 
       const clickPull = this.clickZoomSurge * 4.5;
@@ -2853,7 +3017,11 @@ export class GalaxyExperience {
         }
 
         this.updateScene(dt);
-        this.renderer.render(this.scene, this.camera);
+        if (this.composer) {
+          this.composer.render();
+        } else {
+          this.renderer.render(this.scene, this.camera);
+        }
         if (!state.isEntered) {
           this.warmedUpWhileHidden = true;
         }
@@ -2891,6 +3059,7 @@ export class GalaxyExperience {
     this.materials.forEach((m) => m.dispose());
     this.textures.forEach((t) => t.dispose());
     if (this.envRT) this.envRT.dispose();
+    if (this.composer) this.composer.dispose();
     this.renderer.dispose();
 
     if (this.renderer.domElement.parentNode === this.container) {
