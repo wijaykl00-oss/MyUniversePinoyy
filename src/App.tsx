@@ -372,29 +372,29 @@ export default function App() {
         isCinemaMode={isHome}
       />
 
-      {/* Glowing Aesthetic Neon Neo-Brutalist "MyPinoyyy" Signature */}
+      {/* Bright, Elegant Luminous Frosted-Glass "MyPinoyyy" Signature */}
       {showMyPinoyyy && (
         <div
           className="fixed left-1/2 -translate-x-1/2 z-30 pointer-events-none"
-          style={{ top: 'max(1rem, env(safe-area-inset-top))' }}
+          style={{ top: 'max(0.95rem, env(safe-area-inset-top))' }}
         >
           <div
-            className="px-4 py-1.5 sm:px-7 sm:py-2 -rotate-1 transition-transform duration-300 ease-out rounded-sm"
+            className="px-6 py-2 sm:px-9 sm:py-2.5 rounded-full backdrop-blur-md transition-transform duration-300 ease-out"
             style={{
-              backgroundColor: 'rgba(10, 6, 26, 0.78)',
-              border: '1.5px solid rgba(196, 168, 255, 0.55)',
+              background:
+                'linear-gradient(135deg, rgba(255, 255, 255, 0.22) 0%, rgba(206, 174, 255, 0.26) 52%, rgba(246, 174, 224, 0.24) 100%)',
+              border: '1.5px solid rgba(255, 242, 255, 0.58)',
               boxShadow: neonPulseBoost
-                ? '4px 4px 0px rgba(214, 134, 198, 0.8), 0 0 22px rgba(154, 114, 255, 0.65)'
-                : '3px 3px 0px rgba(196, 128, 188, 0.55), 0 0 16px rgba(138, 92, 255, 0.32)',
-              transform: neonPulseBoost ? 'scale(1.06) rotate(-1deg)' : 'scale(1) rotate(-1deg)',
+                ? '0 10px 30px rgba(154, 108, 255, 0.45), 0 0 28px rgba(246, 174, 224, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.5)'
+                : '0 8px 24px rgba(24, 12, 58, 0.42), 0 0 22px rgba(206, 174, 255, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.45)',
+              transform: neonPulseBoost ? 'scale(1.06)' : 'scale(1)',
             }}
           >
             <span
-              className="block font-extrabold text-[1.15rem] sm:text-[1.65rem] tracking-[0.06em] text-[#f7f2ff] whitespace-nowrap"
+              className="block font-display italic font-semibold text-[1.45rem] sm:text-[1.95rem] tracking-[0.06em] text-white whitespace-nowrap leading-none"
               style={{
-                fontFamily: "var(--font-sans)",
                 textShadow:
-                  '1.5px 1.5px 0px rgba(196, 118, 186, 0.7), 0 0 14px rgba(168, 132, 255, 0.55)',
+                  '0 1px 10px rgba(255, 255, 255, 0.55), 0 0 20px rgba(244, 168, 222, 0.65), 0 2px 12px rgba(48, 20, 96, 0.55)',
               }}
             >
               MyPinoyyy

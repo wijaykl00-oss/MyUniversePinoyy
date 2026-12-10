@@ -61,22 +61,22 @@ export function PhotoHoloModal({ photoIndex, onClose, onSelectIndex }: PhotoHolo
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-8"
-      style={{ backgroundColor: 'rgba(3, 2, 12, 0.8)' }}
+      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-8 backdrop-blur-md transition-opacity duration-300"
+      style={{ backgroundColor: 'rgba(18, 10, 44, 0.58)' }}
       onClick={onClose}
       role="dialog"
       aria-modal="true"
       aria-label={`Memory ${paddedIdx}`}
     >
-      {/* Futuristic Holographic Memory Projection Frame */}
+      {/* Luminous Romantic 3D Glass Memory Frame */}
       <div
-        className="relative w-full max-w-[820px] max-h-[88dvh] flex flex-col md:flex-row overflow-hidden rounded-2xl transition-transform duration-300 ease-out"
+        className="page-enter-3d relative w-full max-w-[820px] max-h-[88dvh] flex flex-col md:flex-row overflow-hidden rounded-3xl transition-transform duration-300 ease-out"
         style={{
           background:
-            'linear-gradient(145deg, rgba(13, 10, 34, 0.96) 0%, rgba(7, 5, 20, 0.98) 60%, rgba(18, 9, 36, 0.96) 100%)',
-          border: '1px solid rgba(37, 216, 255, 0.34)',
+            'linear-gradient(145deg, rgba(38, 24, 78, 0.92) 0%, rgba(22, 14, 52, 0.95) 60%, rgba(44, 22, 74, 0.92) 100%)',
+          border: '1px solid rgba(232, 212, 255, 0.42)',
           boxShadow:
-            '0 0 0 1px rgba(255, 43, 214, 0.14), 0 24px 80px rgba(2, 1, 10, 0.92), 0 0 38px rgba(37, 216, 255, 0.2)',
+            '0 0 0 1px rgba(246, 174, 224, 0.2), 0 24px 70px rgba(8, 4, 26, 0.72), 0 0 42px rgba(186, 142, 255, 0.28)',
         }}
         onClick={(e) => e.stopPropagation()}
         onTouchStart={handleTouchStart}
@@ -136,10 +136,11 @@ export function PhotoHoloModal({ photoIndex, onClose, onSelectIndex }: PhotoHolo
             }}
           >
             <img
+              key={photo.id}
               src={photo.src}
               alt={photo.label}
               referrerPolicy="no-referrer"
-              className="block max-h-[46dvh] sm:max-h-[52dvh] md:max-h-[68dvh] max-w-full w-auto h-auto object-contain"
+              className="page-enter-3d block max-h-[46dvh] sm:max-h-[52dvh] md:max-h-[68dvh] max-w-full w-auto h-auto object-contain"
             />
           </div>
         </div>
