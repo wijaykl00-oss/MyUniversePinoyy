@@ -7,7 +7,7 @@ import { LyricodeStage } from './components/LyricodeStage';
 import { AppPage, NavBar3D } from './components/NavBar3D';
 import { PhotoHoloModal } from './components/PhotoHoloModal';
 import { AUDIO_SRC, TIMELINE } from './data/assets';
-import { GalaxyExperience } from './three/GalaxyExperience';
+import { CosmicZone, GalaxyExperience } from './three/GalaxyExperience';
 
 // Lazy-load secondary 3D rooms so Home (Flowers + Galaxy + Lyricode) loads ultra-fast on mobile
 const PapDailyPage = lazy(() =>
@@ -442,6 +442,32 @@ export default function App() {
               <span className="text-[#ff82cc]">♥</span>
               <span>Pisces</span>
             </span>
+          </div>
+
+          {/* Sleek Quick-Teleport Cosmic Exploration Pills */}
+          <div className="mt-2.5 pointer-events-auto flex items-center justify-center gap-1.5 flex-wrap">
+            {(
+              [
+                { id: 'blackhole', label: 'Black Hole' },
+                { id: 'zodiac', label: 'Ruang Zodiak' },
+                { id: 'planets', label: 'Planet' },
+                { id: 'pegasus', label: 'Pegasus' },
+              ] as Array<{ id: CosmicZone; label: string }>
+            ).map((z) => (
+              <button
+                key={z.id}
+                type="button"
+                onClick={() => galaxyEngineRef.current?.flyToZone(z.id)}
+                className="px-3 py-1 rounded-full text-[10.5px] sm:text-[11.5px] font-medium text-[#f4ebff] hover:text-white active:scale-95 transition-all cursor-pointer backdrop-blur-xs"
+                style={{
+                  backgroundColor: 'rgba(26, 14, 58, 0.62)',
+                  border: '1px solid rgba(236, 198, 255, 0.32)',
+                  boxShadow: '0 4px 12px rgba(4, 2, 16, 0.45)',
+                }}
+              >
+                {z.label}
+              </button>
+            ))}
           </div>
         </div>
       )}
