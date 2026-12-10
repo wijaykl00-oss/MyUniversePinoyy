@@ -447,8 +447,8 @@ export class GalaxyExperience {
     this.beamSegments = this.profile.isMobile ? 24 : 48;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x050312);
-    this.scene.fog = new THREE.FogExp2(0x07041a, 0.0022);
+    this.scene.background = new THREE.Color(0x05020c);
+    this.scene.fog = new THREE.FogExp2(0x05020c, 0.0018);
 
     const w = Math.max(1, container.clientWidth);
     const h = Math.max(1, container.clientHeight);
@@ -462,7 +462,7 @@ export class GalaxyExperience {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.16;
+    this.renderer.toneMappingExposure = 1.05;
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : this.profile.maxPixelRatio);
     this.renderer.setSize(w, h);
     this.renderer.domElement.style.display = 'block';
@@ -470,8 +470,7 @@ export class GalaxyExperience {
     this.renderer.domElement.style.height = '100%';
     container.appendChild(this.renderer.domElement);
 
-    // Real selective UnrealBloomPass post-processing (desktop & non-low-end mobile) so Heart Black Hole,
-    // accretion disk, wormhole, and pink orbit rings genuinely glow without blowing out photo cards!
+    // Controlled selective UnrealBloomPass: crisp neon glow without white-out blowout or photo washout
     if (!this.isSoftwareGl && !this.profile.isLowEnd) {
       const composer = new EffectComposer(this.renderer);
       composer.setPixelRatio(this.profile.isMobile ? Math.min(1.1, this.profile.maxPixelRatio) : this.profile.maxPixelRatio);
@@ -479,9 +478,9 @@ export class GalaxyExperience {
       composer.addPass(new RenderPass(this.scene, this.camera));
       const bloom = new UnrealBloomPass(
         new THREE.Vector2(w, h),
-        this.profile.isMobile ? 0.52 : 0.72, // luminous cinematic bloom strength
-        0.58, // smooth radial spread
-        0.84, // high threshold so ONLY HDR emissive glow blooms, keeping photo cards razor-sharp!
+        this.profile.isMobile ? 0.3 : 0.42, // controlled crisp neon glow (never white blowout!)
+        0.42, // tighter, cleaner halo radius
+        0.88, // high threshold so ONLY razor-sharp neon accents bloom & photo cards stay crisp!
       );
       composer.addPass(bloom);
       composer.addPass(new OutputPass());
@@ -610,16 +609,16 @@ export class GalaxyExperience {
           float band = exp(-abs(bandCoord) * 3.6);
           float goldArc = exp(-abs(bandCoord - 0.18 * sin(vDir.x * 3.2)) * 11.0) * smoothstep(0.35, 0.85, n2);
 
-          vec3 voidCol = vec3(0.025, 0.012, 0.065);
-          vec3 deepBlue = vec3(0.06, 0.05, 0.19);
-          vec3 darkMagenta = vec3(0.28, 0.06, 0.28);
-          vec3 neonPink = vec3(0.62, 0.16, 0.44);
-          vec3 roseGold = vec3(0.86, 0.54, 0.42);
+          vec3 voidCol = vec3(0.012, 0.004, 0.032);
+          vec3 deepBlue = vec3(0.032, 0.022, 0.095);
+          vec3 darkMagenta = vec3(0.14, 0.026, 0.14);
+          vec3 neonPink = vec3(0.32, 0.065, 0.22);
+          vec3 roseGold = vec3(0.46, 0.26, 0.20);
 
-          vec3 col = mix(voidCol, deepBlue, smoothstep(0.25, 0.8, n1) * 0.75);
-          col = mix(col, darkMagenta, smoothstep(0.32, 0.78, n1 * 0.7 + n2 * 0.3) * (0.45 + 0.55 * band));
-          col += neonPink * pow(smoothstep(0.42, 0.85, n2), 1.6) * band * 0.52;
-          col += roseGold * goldArc * 0.48;
+          vec3 col = mix(voidCol, deepBlue, smoothstep(0.30, 0.85, n1) * 0.55);
+          col = mix(col, darkMagenta, smoothstep(0.38, 0.82, n1 * 0.7 + n2 * 0.3) * (0.35 + 0.45 * band));
+          col += neonPink * pow(smoothstep(0.48, 0.88, n2), 1.8) * band * 0.34;
+          col += roseGold * goldArc * 0.30;
 
           gl_FragColor = vec4(col, 1.0);
         }
@@ -829,7 +828,7 @@ export class GalaxyExperience {
       const mat = new THREE.MeshBasicMaterial({
         map: tex,
         transparent: true,
-        opacity: 0.56,
+        opacity: 0.23,
         depthWrite: false,
         side: THREE.DoubleSide,
         blending: THREE.AdditiveBlending,
@@ -879,21 +878,24 @@ export class GalaxyExperience {
         void main() {
           vec3 viewDir = normalize(vViewPos);
           float ndotv = max(0.0, dot(normalize(vNormal), viewDir));
-          float fresnel = pow(1.0 - ndotv, 3.6);
-          float thinRim = pow(1.0 - ndotv, 8.2);
-          vec3 neonPink = vec3(1.0, 0.24, 0.68);
-          vec3 magenta = vec3(0.88, 0.20, 0.96);
-          vec3 roseGold = vec3(1.0, 0.80, 0.72);
-          vec3 rimColor = mix(neonPink, magenta, 0.4 + uHover * 0.25);
-          vec3 col = rimColor * fresnel * (1.55 + uPulse * 1.9 + uHover * 0.55 + uTransition * 1.3)
-                   + roseGold * thinRim * (2.2 + uPulse * 2.1 + uTransition * 1.6);
+          // Keep interior 100% pure void black (#000000); glow strictly on the razor-thin outer event horizon edge!
+          float fresnel = pow(1.0 - ndotv, 6.2);
+          float thinRim = pow(1.0 - ndotv, 13.0);
+          vec3 neonPink = vec3(0.95, 0.22, 0.62);
+          vec3 magenta = vec3(0.76, 0.16, 0.86);
+          vec3 roseGold = vec3(1.0, 0.76, 0.72);
+          vec3 rimColor = mix(neonPink, magenta, 0.35 + uHover * 0.2);
+          vec3 col = rimColor * fresnel * (0.92 + uPulse * 0.9 + uHover * 0.3 + uTransition * 0.6)
+                   + roseGold * thinRim * (1.05 + uPulse * 0.8 + uTransition * 0.7);
           gl_FragColor = vec4(col, 1.0);
         }
       `,
+      toneMapped: false,
+      depthWrite: true,
     });
     this.materials.push(this.eventHorizonMat);
     this.heartCoreMesh = new THREE.Mesh(coreGeo, this.eventHorizonMat);
-    this.heartCoreMesh.renderOrder = 2;
+    this.heartCoreMesh.renderOrder = 5;
     this.blackHoleGroup.add(this.heartCoreMesh);
 
     // 2. Wide, Layered 3D Interstellar-style Swirling Accretion Disk slicing across the 3D Heart waist
@@ -953,25 +955,25 @@ export class GalaxyExperience {
           float rings = 0.54 + 0.46 * sin(normR * 38.0 - uTime * 1.7 + f1 * 4.5);
           float plasma = clamp((f1 * 0.58 + f2 * 0.42) * rings * 1.55, 0.0, 1.65);
 
-          float innerFade = smoothstep(0.0, 0.06, normR);
-          float outerFade = pow(1.0 - normR, 1.55);
-          float innerPhotonBoost = exp(-normR * 8.5) * 2.15;
-          float doppler = 0.84 + 0.28 * cos(angle + 0.4);
+          float innerFade = smoothstep(0.04, 0.16, normR);
+          float outerFade = pow(1.0 - normR, 1.65);
+          float innerPhotonBoost = exp(-normR * 9.5) * 1.15;
+          float doppler = 0.84 + 0.24 * cos(angle + 0.4);
 
-          // Blazing white-hot core -> neon pink -> warm rose-gold -> vivid magenta (triggers selective bloom!)
-          vec3 colWhiteHot = vec3(1.55, 1.42, 1.36);
-          vec3 colRoseGold = vec3(1.35, 0.92, 0.78);
-          vec3 colNeonPink = vec3(1.32, 0.34, 0.82);
-          vec3 colMagenta = vec3(0.95, 0.16, 0.92);
+          // Crisp saturated neon pink, warm rose-gold & magenta accretion disk (no white-out!)
+          vec3 colWhiteHot = vec3(1.05, 0.86, 0.84);
+          vec3 colRoseGold = vec3(0.98, 0.62, 0.58);
+          vec3 colNeonPink = vec3(0.95, 0.22, 0.60);
+          vec3 colMagenta = vec3(0.66, 0.12, 0.72);
 
           vec3 col = mix(colWhiteHot, colRoseGold, smoothstep(0.0, 0.22, normR));
-          col = mix(col, colNeonPink, smoothstep(0.20, 0.55, normR));
-          col = mix(col, colMagenta, smoothstep(0.55, 1.0, normR));
+          col = mix(col, colNeonPink, smoothstep(0.20, 0.56, normR));
+          col = mix(col, colMagenta, smoothstep(0.56, 1.0, normR));
 
-          float energy = (plasma * 0.96 + innerPhotonBoost) * innerFade * outerFade * doppler;
-          float boost = 1.0 + uPulse * 1.25 + uHover * 0.3 + uTransition * 0.9;
+          float energy = (plasma * 0.68 + innerPhotonBoost) * innerFade * outerFade * doppler;
+          float boost = 1.0 + uPulse * 0.75 + uHover * 0.2 + uTransition * 0.55;
 
-          gl_FragColor = vec4(col * energy * boost * 1.38, clamp(energy * boost * 0.95, 0.0, 0.98));
+          gl_FragColor = vec4(col * energy * boost * 0.82, clamp(energy * boost * 0.72, 0.0, 0.78));
         }
       `,
       transparent: true,
@@ -1041,31 +1043,32 @@ export class GalaxyExperience {
           float d = sdHeart(p);
           float ang = atan(p.y - 0.45, p.x);
 
-          // Intense concentric white-rose-pink photon rings hugging the 3D Heart silhouette
-          float ring1 = exp(-abs(d - 0.03) * 26.0) * 1.85;
-          float ring2 = exp(-abs(d - 0.13) * 14.0) * 1.15;
-          float ring3 = exp(-abs(d - 0.25) * 10.0) * 0.65;
-          float outerGlow = exp(-max(0.0, d) * 3.2) * smoothstep(-0.04, 0.04, d) * 0.85;
+          // Crisp concentric neon pink & rose-gold photon contours strictly OUTSIDE the pure black heart core
+          float ring1 = exp(-abs(d - 0.04) * 32.0) * 1.05;
+          float ring2 = exp(-abs(d - 0.14) * 18.0) * 0.58;
+          float ring3 = exp(-abs(d - 0.26) * 13.0) * 0.32;
+          float outerGlow = exp(-max(0.0, d) * 4.4) * smoothstep(0.0, 0.06, d) * 0.38;
 
-          // Dramatic radial light rays / lens flare streaks shooting out from behind the heart
-          float rayA = pow(0.5 + 0.5 * sin(ang * 6.0 - uTime * 0.8), 6.0);
-          float rayB = pow(0.5 + 0.5 * cos(ang * 10.0 + uTime * 1.1), 8.0);
-          float rays = (rayA * 0.85 + rayB * 0.55) * exp(-max(0.0, d) * 1.9) * smoothstep(0.0, 0.14, d);
+          // Subtle elegant radial light rays shooting from behind the heart
+          float rayA = pow(0.5 + 0.5 * sin(ang * 6.0 - uTime * 0.8), 7.0);
+          float rayB = pow(0.5 + 0.5 * cos(ang * 10.0 + uTime * 1.1), 9.0);
+          float rays = (rayA * 0.5 + rayB * 0.32) * exp(-max(0.0, d) * 2.4) * smoothstep(0.02, 0.16, d);
           float shimmer = 0.9 + 0.1 * sin(ang * 5.0 + uTime * 2.0);
 
-          vec3 colWhiteRose = vec3(1.5, 1.32, 1.24);
-          vec3 colPink = vec3(1.35, 0.32, 0.78);
-          vec3 colMagenta = vec3(1.0, 0.18, 0.98);
+          vec3 colWhiteRose = vec3(1.12, 0.88, 0.86);
+          vec3 colPink = vec3(1.0, 0.24, 0.64);
+          vec3 colMagenta = vec3(0.76, 0.14, 0.82);
 
           vec3 col = mix(colPink, colMagenta, 0.42 + 0.35 * sin(ang * 2.0 + uTime * 0.6));
-          col = mix(col, colWhiteRose, clamp(ring1 * 0.65 + rays * 0.45, 0.0, 1.0));
+          col = mix(col, colWhiteRose, clamp(ring1 * 0.5 + rays * 0.35, 0.0, 1.0));
 
-          float intensity = (ring1 + ring2 + ring3 + outerGlow + rays * 0.75) * shimmer;
-          intensity *= smoothstep(-0.025, 0.02, d);
-          intensity *= smoothstep(1.65, 0.82, length(vUv - 0.5) * 2.0);
+          float intensity = (ring1 + ring2 + ring3 + outerGlow + rays * 0.55) * shimmer;
+          // Strictly zero light inside the void-black heart singularity
+          intensity *= smoothstep(0.005, 0.045, d);
+          intensity *= smoothstep(1.6, 0.82, length(vUv - 0.5) * 2.0);
 
-          float boost = 1.0 + uPulse * 1.3 + uHover * 0.35 + uTransition * 0.95;
-          gl_FragColor = vec4(col * intensity * boost, clamp(intensity * boost * 0.95, 0.0, 0.98));
+          float boost = 1.0 + uPulse * 0.85 + uHover * 0.25 + uTransition * 0.6;
+          gl_FragColor = vec4(col * intensity * boost * 0.78, clamp(intensity * boost * 0.72, 0.0, 0.82));
         }
       `,
       transparent: true,
@@ -1290,21 +1293,21 @@ export class GalaxyExperience {
           float ndotv = abs(dot(normalize(vNormal), normalize(vViewPos)));
           float rim = pow(1.0 - ndotv, 1.25);
 
-          float throatFade = smoothstep(0.0, 0.10, t);
+          float throatFade = smoothstep(0.10, 0.26, t);
           float mouthFade = 1.0 - smoothstep(0.65, 1.0, t);
           float envelope = throatFade * mouthFade;
 
-          vec3 colViolet = vec3(0.74, 0.30, 1.28);
-          vec3 colPink = vec3(1.28, 0.42, 0.96);
-          vec3 colWhite = vec3(1.4, 1.22, 1.38);
+          vec3 colViolet = vec3(0.56, 0.22, 0.98);
+          vec3 colPink = vec3(0.98, 0.30, 0.74);
+          vec3 colWhite = vec3(1.05, 0.88, 1.0);
 
           vec3 col = mix(colViolet, colPink, 0.45 + 0.35 * sin(t * 6.0 - uTime));
-          col = mix(col, colWhite, clamp((longFibers + energyRings) * 0.55, 0.0, 1.0));
+          col = mix(col, colWhite, clamp((longFibers + energyRings) * 0.42, 0.0, 1.0));
 
-          float energy = (0.38 * rim + longFibers * 0.78 + energyRings * 0.82 + swirlMist * 0.22) * envelope;
-          float boost = 1.0 + uPulse * 0.95;
+          float energy = (0.22 * rim + longFibers * 0.52 + energyRings * 0.54 + swirlMist * 0.12) * envelope;
+          float boost = 1.0 + uPulse * 0.65;
 
-          gl_FragColor = vec4(col * energy * boost * 1.22, clamp(energy * boost * 0.88, 0.0, 0.94));
+          gl_FragColor = vec4(col * energy * boost * 0.74, clamp(energy * boost * 0.56, 0.0, 0.62));
         }
       `,
       transparent: true,
@@ -1333,10 +1336,10 @@ export class GalaxyExperience {
           float t = vUv.x;
           float twist = vUv.y * 6.28318 - t * 8.0 + uTime * 2.0;
           float streams = pow(0.5 + 0.5 * sin(twist * 4.0), 4.0);
-          float env = smoothstep(0.0, 0.12, t) * (1.0 - smoothstep(0.58, 1.0, t));
-          vec3 col = mix(vec3(1.3, 0.45, 0.95), vec3(0.85, 0.45, 1.35), t);
-          float e = (0.28 + streams * 0.72) * env * (1.0 + uPulse * 0.8);
-          gl_FragColor = vec4(col * e, clamp(e * 0.65, 0.0, 0.8));
+          float env = smoothstep(0.10, 0.26, t) * (1.0 - smoothstep(0.58, 1.0, t));
+          vec3 col = mix(vec3(0.95, 0.32, 0.74), vec3(0.62, 0.30, 0.98), t);
+          float e = (0.16 + streams * 0.44) * env * (1.0 + uPulse * 0.55);
+          gl_FragColor = vec4(col * e * 0.72, clamp(e * 0.42, 0.0, 0.48));
         }
       `,
       transparent: true,
