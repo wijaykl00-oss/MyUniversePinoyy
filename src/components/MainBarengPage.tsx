@@ -1,17 +1,22 @@
 import {
+  ArrowLeft,
+  Camera,
+  Gamepad2,
   Heart,
   Home,
-  Play,
   RotateCcw,
   Sparkles,
   Trophy,
 } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
+import { COUPLE_PHOTOS } from '../data/assets';
 import { gameScoreRepo, GameScoreRecord } from '../utils/storage';
 
 interface MainBarengPageProps {
   onBackHome: () => void;
 }
+
+type ActiveGame = null | 'kenal' | 'tebak';
 
 interface QuizQuestion {
   category: string;
@@ -21,7 +26,7 @@ interface QuizQuestion {
   note: string;
 }
 
-const QUIZ_QUESTIONS: QuizQuestion[] = [
+const KENAL_QUESTIONS: QuizQuestion[] = [
   {
     category: 'Tanggal Spesial',
     question: 'Kapan biasanya momen paling bikin hati adem kalau lagi bareng?',
@@ -150,119 +155,205 @@ function CelebrationSparkles() {
 }
 
 export function MainBarengPage({ onBackHome }: MainBarengPageProps) {
-  const [started, setStarted] = useState(false);
-  const [qIdx, setQIdx] = useState(0);
-  const [selected, setSelected] = useState<number | null>(null);
-  const [score, setScore] = useState(0);
-  const [done, setDone] = useState(false);
+  const [activeGame, setActiveGame] = useState<ActiveGame>(null);
   const [scores, setScores] = useState<GameScoreRecord[]>([]);
 
+  // Game 1: Kuis (Seberapa Kenal Kita?)
+  const [g1Idx, setG1Idx] = useState(0);
+  const [g1Selected, setG1Selected] = useState<number | null>(null);
+  const [g1Score, setG1Score] = useState(0);
+  const [g1Done, setG1Done] = useState(false);
+
+  // Game 2: Tebak Foto
+  const [g2Round, setG2Round] = useState(0);
+  const [g2Selected, setG2Selected] = useState<number | null>(null);
+  const [g2Score, setG2Score] = useState(0);
+  const [g2Done, setG2Done] = useState(false);
+  const [g2Seed, setG2Seed] = useState(1);
+
   const refreshScores = () =>
-    setScores(gameScoreRepo.listAll().filter((s) => s.gameId === 'kenal'));
+    setScores(gameScoreRepo.listAll().filter((s) => s.gameId === 'kenal' || s.gameId === 'tebak'));
 
   useEffect(() => {
     refreshScores();
   }, []);
 
-  const bestScore = useMemo(() => gameScoreRepo.getBestScore('kenal'), [scores]);
+  const tebakDeck = useMemo(() => {
+    const total = COUPLE_PHOTOS.length;
+    const rounds = 5;
+    const result: Array<{
+      photo: (typeof COUPLE_PHOTOS)[number];
+      options: string[];
+      correctIndex: number;
+    }> = [];
 
-  const startQuiz = () => {
-    setStarted(true);
-    setQIdx(0);
-    setSelected(null);
-    setScore(0);
-    setDone(false);
+    for (let r = 0; r < rounds; r++) {
+      const targetIdx = (r * 3 + g2Seed * 2) % total;
+      const target = COUPLE_PHOTOS[targetIdx];
+      const distractor1 = COUPLE_PHOTOS[(targetIdx + 5) % total];
+      const distractor2 = COUPLE_PHOTOS[(targetIdx + 11) % total];
+      const correctPos = (r + g2Seed) % 3;
+      const opts = [distractor1.caption, distractor2.caption];
+      opts.splice(correctPos, 0, target.caption);
+      result.push({ photo: target, options: opts, correctIndex: correctPos });
+    }
+    return result;
+  }, [g2Seed]);
+
+  const startGame1 = () => {
+    setG1Idx(0);
+    setG1Selected(null);
+    setG1Score(0);
+    setG1Done(false);
+    setActiveGame('kenal');
   };
 
-  const handleAnswer = (optIdx: number) => {
-    if (selected !== null) return;
-    setSelected(optIdx);
-    if (optIdx === QUIZ_QUESTIONS[qIdx].correctIndex) {
-      setScore((s) => s + 1);
+  const startGame2 = () => {
+    setG2Seed((s) => s + 1);
+    setG2Round(0);
+    setG2Selected(null);
+    setG2Score(0);
+    setG2Done(false);
+    setActiveGame('tebak');
+  };
+
+  const handleG1Answer = (optIdx: number) => {
+    if (g1Selected !== null) return;
+    setG1Selected(optIdx);
+    if (optIdx === KENAL_QUESTIONS[g1Idx].correctIndex) {
+      setG1Score((s) => s + 1);
     }
   };
 
-  const handleNext = () => {
-    if (qIdx + 1 >= QUIZ_QUESTIONS.length) {
-      setDone(true);
+  const handleG1Next = () => {
+    if (g1Idx + 1 >= KENAL_QUESTIONS.length) {
+      setG1Done(true);
       gameScoreRepo.save({
         gameId: 'kenal',
-        score,
-        maxScore: QUIZ_QUESTIONS.length,
+        score: g1Score,
+        maxScore: KENAL_QUESTIONS.length,
         label: 'Seberapa Kenal Kita?',
       });
       refreshScores();
     } else {
-      setQIdx((i) => i + 1);
-      setSelected(null);
+      setG1Idx((i) => i + 1);
+      setG1Selected(null);
     }
   };
 
+  const handleG2Answer = (optIdx: number) => {
+    if (g2Selected !== null) return;
+    setG2Selected(optIdx);
+    if (optIdx === tebakDeck[g2Round].correctIndex) {
+      setG2Score((s) => s + 1);
+    }
+  };
+
+  const handleG2Next = () => {
+    if (g2Round + 1 >= tebakDeck.length) {
+      setG2Done(true);
+      gameScoreRepo.save({
+        gameId: 'tebak',
+        score: g2Score,
+        maxScore: tebakDeck.length,
+        label: 'Tebak Foto',
+      });
+      refreshScores();
+    } else {
+      setG2Round((r) => r + 1);
+      setG2Selected(null);
+    }
+  };
+
+  const bestKenal = useMemo(() => gameScoreRepo.getBestScore('kenal'), [scores]);
+  const bestTebak = useMemo(() => gameScoreRepo.getBestScore('tebak'), [scores]);
+
   return (
     <div className="scene-3d-shell page-enter-3d fixed inset-0 z-30 overflow-y-auto overflow-x-hidden pb-28 sm:pb-14">
-      <div className="max-w-3xl mx-auto px-4 pt-5 sm:pt-20">
+      <div className="max-w-4xl mx-auto px-4 pt-5 sm:pt-20">
         {/* Header */}
         <div className="flex items-center justify-between gap-3 mb-6">
           <div className="flex items-center gap-3.5">
-            <RomanticMascot3D mood={done ? 'cheer' : started ? 'happy' : 'idle'} />
+            <RomanticMascot3D mood={g1Done || g2Done ? 'cheer' : activeGame ? 'happy' : 'idle'} />
             <div>
               <div className="inline-flex items-center gap-1.5 text-[11px] uppercase tracking-[0.18em] text-[#c8b2ff]/80 mb-0.5">
-                <Heart className="w-3.5 h-3.5 text-[#e698cf]" />
-                <span>3D Couple Quiz</span>
+                <Gamepad2 className="w-3.5 h-3.5 text-[#e698cf]" />
+                <span>3D Couple Games</span>
               </div>
               <h1 className="font-display text-3xl sm:text-4xl font-semibold text-[#fff7ff]">
-                Seberapa Kenal Kita?
+                Main Bareng
               </h1>
             </div>
           </div>
 
           <button
             type="button"
-            onClick={onBackHome}
+            onClick={activeGame ? () => setActiveGame(null) : onBackHome}
             className="btn-3d inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-xs font-medium text-[#efe8ff] cursor-pointer"
             style={{
               background: 'linear-gradient(145deg, rgba(48, 34, 96, 0.9), rgba(26, 18, 58, 0.95))',
               border: '1px solid rgba(206, 184, 255, 0.28)',
             }}
           >
-            <Home className="w-3.5 h-3.5" />
-            <span>Home</span>
+            {activeGame ? <ArrowLeft className="w-3.5 h-3.5" /> : <Home className="w-3.5 h-3.5" />}
+            <span>{activeGame ? 'Pilih Game' : 'Home'}</span>
           </button>
         </div>
 
-        {/* Quiz Welcome Card */}
-        {!started ? (
-          <div className="space-y-5">
-            <div className="glass-3d rounded-3xl p-6 sm:p-8 text-center space-y-5">
-              <div className="w-14 h-14 mx-auto rounded-2xl bg-[#8d5cf6]/25 border border-[#c7abff]/35 flex items-center justify-center">
-                <Heart className="w-7 h-7 text-[#f095cf]" />
-              </div>
-              <div className="space-y-2">
-                <h2 className="font-display text-2xl sm:text-3xl text-white">
-                  Kuis Kecil Tentang Kita Berdua
-                </h2>
-                <p className="text-xs sm:text-sm text-[#cbc0f2]/85 max-w-md mx-auto leading-relaxed">
-                  Kuis manis tentang kebiasaan, makanan favorit, dan kenangan kecil kita berdua.
-                </p>
+        {/* 2-GAME HUB: Kuis + Tebak Foto */}
+        {activeGame === null && (
+          <div className="space-y-6">
+            <div className="perspective-3d grid grid-cols-1 sm:grid-cols-2 gap-4 sm:gap-6">
+              {/* Game 1: Kuis */}
+              <div className="card-3d glass-3d rounded-3xl p-6 flex flex-col justify-between">
+                <div>
+                  <div className="w-12 h-12 rounded-2xl bg-[#8d5cf6]/25 border border-[#c7abff]/35 flex items-center justify-center mb-4">
+                    <Heart className="w-6 h-6 text-[#f095cf]" />
+                  </div>
+                  <h2 className="text-xl font-semibold text-white">Seberapa Kenal Kita?</h2>
+                  <p className="mt-1.5 text-xs sm:text-sm text-[#cbc0f2]/80 leading-relaxed">
+                    Kuis manis tentang kebiasaan, makanan favorit, dan kenangan kecil kita berdua.
+                  </p>
+                </div>
+                <div className="mt-6 pt-3.5 border-t border-white/10 space-y-3">
+                  <div className="text-[11px] font-mono-code text-[#c9b4ff]">
+                    Skor Terbaik:{' '}
+                    {bestKenal ? `${bestKenal.score} / ${bestKenal.maxScore}` : 'Belum dimainkan'}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={startGame1}
+                    className="btn-3d btn-3d-rose w-full py-2.5 rounded-xl text-xs font-semibold text-white cursor-pointer"
+                  >
+                    Mulai Kuis
+                  </button>
+                </div>
               </div>
 
-              <div className="inline-flex items-center gap-2 px-4 py-1.5 rounded-full text-xs font-mono-code bg-white/[0.06] border border-[#cbb8ff]/20 text-[#d8c8ff]">
-                <Trophy className="w-3.5 h-3.5 text-[#f2a8dc]" />
-                <span>
-                  Skor Terbaik:{' '}
-                  {bestScore ? `${bestScore.score} / ${bestScore.maxScore}` : 'Belum dimainkan'}
-                </span>
-              </div>
-
-              <div>
-                <button
-                  type="button"
-                  onClick={startQuiz}
-                  className="btn-3d btn-3d-rose inline-flex items-center gap-2 px-7 py-3 rounded-2xl text-sm font-semibold text-white cursor-pointer"
-                >
-                  <Play className="w-4 h-4" />
-                  <span>Mulai Kuis</span>
-                </button>
+              {/* Game 2: Tebak Foto */}
+              <div className="card-3d glass-3d rounded-3xl p-6 flex flex-col justify-between">
+                <div>
+                  <div className="w-12 h-12 rounded-2xl bg-[#6950d8]/25 border border-[#b4a0ff]/35 flex items-center justify-center mb-4">
+                    <Camera className="w-6 h-6 text-[#c9b4ff]" />
+                  </div>
+                  <h2 className="text-xl font-semibold text-white">Tebak Foto</h2>
+                  <p className="mt-1.5 text-xs sm:text-sm text-[#cbc0f2]/80 leading-relaxed">
+                    Tebak cerita di balik foto-foto asli kita yang tersimpan di galaksi kenangan!
+                  </p>
+                </div>
+                <div className="mt-6 pt-3.5 border-t border-white/10 space-y-3">
+                  <div className="text-[11px] font-mono-code text-[#c9b4ff]">
+                    Skor Terbaik:{' '}
+                    {bestTebak ? `${bestTebak.score} / ${bestTebak.maxScore}` : 'Belum dimainkan'}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={startGame2}
+                    className="btn-3d btn-3d-rose w-full py-2.5 rounded-xl text-xs font-semibold text-white cursor-pointer"
+                  >
+                    Tebak Sekarang
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -270,7 +361,7 @@ export function MainBarengPage({ onBackHome }: MainBarengPageProps) {
               <div className="glass-3d rounded-3xl p-4 sm:p-5">
                 <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#cbb8ff] flex items-center gap-2 mb-3">
                   <Trophy className="w-4 h-4 text-[#f2a8dc]" />
-                  Riwayat Skor Kuis
+                  Riwayat Skor Terakhir
                 </h3>
                 <div className="space-y-2">
                   {scores.slice(0, 5).map((s) => (
@@ -288,25 +379,27 @@ export function MainBarengPage({ onBackHome }: MainBarengPageProps) {
               </div>
             )}
           </div>
-        ) : (
-          /* 3D Quiz Arena */
+        )}
+
+        {/* ARENA 1: SEBERAPA KENAL KITA? */}
+        {activeGame === 'kenal' && (
           <div className="relative glass-3d rounded-3xl p-5 sm:p-7 overflow-hidden">
-            {done ? (
+            {g1Done ? (
               <div className="relative text-center py-6 space-y-4">
                 <CelebrationSparkles />
                 <Trophy className="w-12 h-12 mx-auto text-[#f5b4e2]" />
                 <h2 className="font-display text-3xl text-white">
-                  Skor Kita: {score} / {QUIZ_QUESTIONS.length}
+                  Skor Kita: {g1Score} / {KENAL_QUESTIONS.length}
                 </h2>
                 <p className="text-sm text-[#d9ceff] max-w-md mx-auto">
-                  {score >= 4
+                  {g1Score >= 4
                     ? 'Luar biasa! Hati kita emang udah satu frekuensi dari awal 💜✨'
                     : 'Seru banget! Makin banyak alasan buat terus mengenal satu sama lain setiap hari 🌸'}
                 </p>
                 <div className="flex justify-center gap-3 pt-2">
                   <button
                     type="button"
-                    onClick={startQuiz}
+                    onClick={startGame1}
                     className="btn-3d btn-3d-rose inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-semibold text-white cursor-pointer"
                   >
                     <RotateCcw className="w-3.5 h-3.5" />
@@ -314,50 +407,49 @@ export function MainBarengPage({ onBackHome }: MainBarengPageProps) {
                   </button>
                   <button
                     type="button"
-                    onClick={() => setStarted(false)}
+                    onClick={() => setActiveGame(null)}
                     className="px-4 py-2.5 rounded-xl text-xs text-[#dfd5ff] bg-white/10 cursor-pointer"
                   >
-                    Selesai
+                    Kembali
                   </button>
                 </div>
               </div>
             ) : (
               <div>
                 <div className="flex items-center justify-between text-xs font-mono-code text-[#c9b4ff] mb-4">
-                  <span>{QUIZ_QUESTIONS[qIdx].category}</span>
+                  <span>{KENAL_QUESTIONS[g1Idx].category}</span>
                   <span>
-                    Soal {qIdx + 1} / {QUIZ_QUESTIONS.length} · Skor {score}
+                    Soal {g1Idx + 1} / {KENAL_QUESTIONS.length} · Skor {g1Score}
                   </span>
                 </div>
 
-                {/* 3D Flip Question/Reveal Card */}
                 <div className="flip-scene-3d mb-5">
-                  <div className={`flip-card-3d min-h-[150px] ${selected !== null ? 'is-flipped' : ''}`}>
+                  <div className={`flip-card-3d min-h-[150px] ${g1Selected !== null ? 'is-flipped' : ''}`}>
                     <div className="flip-face-3d rounded-2xl p-5 bg-[#171135]/90 border border-[#cbb8ff]/25 flex items-center justify-center text-center min-h-[150px]">
                       <p className="font-display text-xl sm:text-2xl text-[#fff6ff] leading-snug">
-                        {QUIZ_QUESTIONS[qIdx].question}
+                        {KENAL_QUESTIONS[g1Idx].question}
                       </p>
                     </div>
                     <div className="flip-face-3d flip-face-back absolute inset-0 rounded-2xl p-5 bg-gradient-to-br from-[#341c64] to-[#1e1244] border border-[#f295d6]/45 flex flex-col items-center justify-center text-center">
                       <span className="text-xs font-semibold text-[#f5b0e0] mb-1">
-                        {selected === QUIZ_QUESTIONS[qIdx].correctIndex
+                        {g1Selected === KENAL_QUESTIONS[g1Idx].correctIndex
                           ? 'Benar banget! 💜'
                           : 'Hehe, hampir tepat! ✨'}
                       </span>
                       <p className="font-display italic text-lg sm:text-xl text-white">
-                        {QUIZ_QUESTIONS[qIdx].note}
+                        {KENAL_QUESTIONS[g1Idx].note}
                       </p>
                     </div>
                   </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {QUIZ_QUESTIONS[qIdx].options.map((opt, idx) => {
-                    const isPicked = selected === idx;
-                    const isRight = idx === QUIZ_QUESTIONS[qIdx].correctIndex;
+                  {KENAL_QUESTIONS[g1Idx].options.map((opt, idx) => {
+                    const isPicked = g1Selected === idx;
+                    const isRight = idx === KENAL_QUESTIONS[g1Idx].correctIndex;
                     let cls =
                       'bg-[#1f1644] border-[#cbb8ff]/25 text-[#efe8ff] hover:bg-[#2a1f5c]';
-                    if (selected !== null) {
+                    if (g1Selected !== null) {
                       if (isRight) cls = 'bg-[#2a4a3e] border-[#6ee7b7]/60 text-white';
                       else if (isPicked) cls = 'bg-[#5c1e3a] border-[#fb7185]/60 text-white';
                       else cls = 'bg-[#140e2d]/60 border-white/10 text-[#9c8fc8]';
@@ -366,8 +458,8 @@ export function MainBarengPage({ onBackHome }: MainBarengPageProps) {
                       <button
                         key={idx}
                         type="button"
-                        disabled={selected !== null}
-                        onClick={() => handleAnswer(idx)}
+                        disabled={g1Selected !== null}
+                        onClick={() => handleG1Answer(idx)}
                         className={`btn-3d text-left px-4 py-3.5 rounded-2xl border text-xs sm:text-sm font-medium cursor-pointer ${cls}`}
                       >
                         {opt}
@@ -376,14 +468,115 @@ export function MainBarengPage({ onBackHome }: MainBarengPageProps) {
                   })}
                 </div>
 
-                {selected !== null && (
+                {g1Selected !== null && (
                   <div className="mt-5 flex justify-end">
                     <button
                       type="button"
-                      onClick={handleNext}
+                      onClick={handleG1Next}
                       className="btn-3d btn-3d-rose px-5 py-2.5 rounded-xl text-xs font-semibold text-white cursor-pointer"
                     >
-                      {qIdx + 1 >= QUIZ_QUESTIONS.length ? 'Lihat Hasil ✨' : 'Pertanyaan Berikutnya →'}
+                      {g1Idx + 1 >= KENAL_QUESTIONS.length ? 'Lihat Hasil ✨' : 'Pertanyaan Berikutnya →'}
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ARENA 2: TEBAK FOTO */}
+        {activeGame === 'tebak' && (
+          <div className="relative glass-3d rounded-3xl p-5 sm:p-7 overflow-hidden">
+            {g2Done ? (
+              <div className="relative text-center py-6 space-y-4">
+                <CelebrationSparkles />
+                <Trophy className="w-12 h-12 mx-auto text-[#f5b4e2]" />
+                <h2 className="font-display text-3xl text-white">
+                  Skor Tebak Foto: {g2Score} / {tebakDeck.length}
+                </h2>
+                <p className="text-sm text-[#d9ceff] max-w-md mx-auto">
+                  Setiap foto menyimpan cerita kecil yang nggak akan pernah lekang oleh waktu 💫
+                </p>
+                <div className="flex justify-center gap-3 pt-2">
+                  <button
+                    type="button"
+                    onClick={startGame2}
+                    className="btn-3d btn-3d-rose inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-semibold text-white cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Main Lagi</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveGame(null)}
+                    className="px-4 py-2.5 rounded-xl text-xs text-[#dfd5ff] bg-white/10 cursor-pointer"
+                  >
+                    Kembali
+                  </button>
+                </div>
+              </div>
+            ) : (
+              <div>
+                <div className="flex items-center justify-between text-xs font-mono-code text-[#c9b4ff] mb-4">
+                  <span>Tebak Cerita Foto</span>
+                  <span>
+                    Ronde {g2Round + 1} / {tebakDeck.length} · Skor {g2Score}
+                  </span>
+                </div>
+
+                <div className="flex flex-col sm:flex-row gap-5 items-center mb-5">
+                  <div className="polaroid-3d w-48 sm:w-52 shrink-0" style={{ transform: 'rotate(-1.5deg)' }}>
+                    <div className="w-full aspect-[4/5] rounded-lg overflow-hidden bg-[#120c24]">
+                      <img
+                        src={tebakDeck[g2Round].photo.src}
+                        alt="Tebak foto kenangan"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                    <p className="mt-2 text-center font-mono-code text-[10px] text-[#5e4a86]">
+                      {g2Selected !== null
+                        ? `${tebakDeck[g2Round].photo.label} · ${tebakDeck[g2Round].photo.orbitSector}`
+                        : 'Kenangan yang mana ini?'}
+                    </p>
+                  </div>
+
+                  <div className="flex-1 w-full space-y-2.5">
+                    <p className="text-xs text-[#d6c8ff] mb-2">
+                      Pilih kalimat kenangan yang paling cocok untuk foto ini:
+                    </p>
+                    {tebakDeck[g2Round].options.map((opt, idx) => {
+                      const isPicked = g2Selected === idx;
+                      const isRight = idx === tebakDeck[g2Round].correctIndex;
+                      let cls =
+                        'bg-[#1f1644] border-[#cbb8ff]/25 text-[#efe8ff] hover:bg-[#2a1f5c]';
+                      if (g2Selected !== null) {
+                        if (isRight) cls = 'bg-[#2a4a3e] border-[#6ee7b7]/60 text-white';
+                        else if (isPicked) cls = 'bg-[#5c1e3a] border-[#fb7185]/60 text-white';
+                        else cls = 'bg-[#140e2d]/60 border-white/10 text-[#9c8fc8]';
+                      }
+                      return (
+                        <button
+                          key={idx}
+                          type="button"
+                          disabled={g2Selected !== null}
+                          onClick={() => handleG2Answer(idx)}
+                          className={`btn-3d w-full text-left px-4 py-3 rounded-2xl border text-xs sm:text-sm leading-relaxed cursor-pointer ${cls}`}
+                        >
+                          “{opt}”
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {g2Selected !== null && (
+                  <div className="flex justify-end">
+                    <button
+                      type="button"
+                      onClick={handleG2Next}
+                      className="btn-3d btn-3d-rose px-5 py-2.5 rounded-xl text-xs font-semibold text-white cursor-pointer"
+                    >
+                      {g2Round + 1 >= tebakDeck.length ? 'Lihat Skor Akhir ✨' : 'Foto Berikutnya →'}
                     </button>
                   </div>
                 )}
