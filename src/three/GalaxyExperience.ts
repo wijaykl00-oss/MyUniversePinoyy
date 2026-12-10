@@ -365,6 +365,18 @@ export class GalaxyExperience {
   private leoMesh!: THREE.Mesh;
   private piscesMesh!: THREE.Mesh;
   private zodiacHeartMesh!: THREE.Mesh;
+  private leoLogoGroup = new THREE.Group();
+  private leoLogoMesh!: THREE.Mesh;
+  private leoLogoMat!: THREE.ShaderMaterial;
+  private leoLogoHaloMat!: THREE.SpriteMaterial;
+  private piscesLogoGroup = new THREE.Group();
+  private piscesLogoMesh!: THREE.Mesh;
+  private piscesLogoMat!: THREE.ShaderMaterial;
+  private piscesLogoHaloMat!: THREE.SpriteMaterial;
+  private zodiacLogoHoverTargets: THREE.Object3D[] = [];
+  private hoveredZodiacLogo: 'leo' | 'pisces' | null = null;
+  private leoLogoHover = 0;
+  private piscesLogoHover = 0;
   private pegasusGroup = new THREE.Group();
   private pegasusMat!: THREE.ShaderMaterial;
   private pegasusTrailPoints!: THREE.Points;
@@ -1617,6 +1629,94 @@ export class GalaxyExperience {
       sp.position.set(pos[0], pos[1], pos[2]);
       sp.scale.setScalar(scale);
       parent.add(sp);
+      return hMat;
+    };
+
+    // Helper: creates a luminous 3D zodiac emblem material with contour drop-shadow glow, subtle pulse & hover bloom
+    const maxLogoDim = this.profile.isLowEnd ? 256 : this.profile.isMobile ? 384 : 512;
+    const createZodiacLogoMat = (src: string, glowHex: number): THREE.ShaderMaterial => {
+      const mat = new THREE.ShaderMaterial({
+        uniforms: {
+          uMap: { value: null },
+          uHasMap: { value: 0 },
+          uGlowColor: { value: new THREE.Color(glowHex) },
+          uPulse: { value: 0.5 },
+          uHover: { value: 0.0 },
+        },
+        vertexShader: `
+          varying vec2 vUv;
+          void main() {
+            vUv = uv;
+            gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+          }
+        `,
+        fragmentShader: `
+          uniform sampler2D uMap;
+          uniform float uHasMap;
+          uniform vec3 uGlowColor;
+          uniform float uPulse;
+          uniform float uHover;
+          varying vec2 vUv;
+
+          float sampleKey(vec2 uv) {
+            vec3 c = texture2D(uMap, clamp(uv, 0.0, 1.0)).rgb;
+            return smoothstep(0.015, 0.13, max(c.r, max(c.g, c.b)));
+          }
+
+          void main() {
+            if (uHasMap < 0.5) discard;
+            vec3 raw = texture2D(uMap, vUv).rgb;
+            float lum = max(raw.r, max(raw.g, raw.b));
+            float keyAlpha = smoothstep(0.012, 0.11, lum);
+
+            // 8-tap contour drop-shadow matching soft CSS drop-shadow(0 0 12px rgba(..., 0.55))
+            float r1 = 0.024;
+            float r2 = 0.044;
+            float acc = 0.0;
+            acc += sampleKey(vUv + vec2( r1, 0.0));
+            acc += sampleKey(vUv + vec2(-r1, 0.0));
+            acc += sampleKey(vUv + vec2(0.0,  r1));
+            acc += sampleKey(vUv + vec2(0.0, -r1));
+            acc += sampleKey(vUv + vec2( r2,  r2));
+            acc += sampleKey(vUv + vec2(-r2,  r2));
+            acc += sampleKey(vUv + vec2( r2, -r2));
+            acc += sampleKey(vUv + vec2(-r2, -r2));
+
+            float dropGlow = (acc * 0.125) * (0.55 + uPulse * 0.16 + uHover * 0.24);
+            float glowAlpha = dropGlow * (1.0 - keyAlpha);
+
+            float edge = max(abs(vUv.x - 0.5), abs(vUv.y - 0.5));
+            float edgeFade = 1.0 - smoothstep(0.45, 0.498, edge);
+            float alpha = clamp(keyAlpha + glowAlpha, 0.0, 1.0) * edgeFade;
+            if (alpha < 0.01) discard;
+
+            vec3 crystalCol = raw * (1.14 + uPulse * 0.12 + uHover * 0.14) + uGlowColor * (0.06 + uPulse * 0.06 + uHover * 0.09);
+            vec3 shadowCol = uGlowColor * (0.95 + uPulse * 0.15 + uHover * 0.2);
+            vec3 col = mix(shadowCol, crystalCol, keyAlpha);
+            ${this.composer ? 'col = min(col, vec3(0.95));' : ''}
+            gl_FragColor = vec4(col, alpha);
+            ${this.composer ? '' : '#include <colorspace_fragment>'}
+          }
+        `,
+        transparent: true,
+        depthWrite: false,
+        toneMapped: false,
+        side: THREE.DoubleSide,
+      });
+      this.materials.push(mat);
+
+      const img = new Image();
+      img.decoding = 'async';
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        if (this.disposed) return;
+        const tex = createResizedPhotoTexture(img, maxLogoDim, maxAniso);
+        this.textures.push(tex);
+        mat.uniforms.uMap.value = tex;
+        mat.uniforms.uHasMap.value = 1;
+      };
+      img.src = src;
+      return mat;
     };
 
     const heartTex = createZodiacHeartArtTexture(this.profile.isMobile ? 384 : 512);
@@ -1652,6 +1752,30 @@ export class GalaxyExperience {
     this.piscesMesh.rotation.y = -0.14;
     addSoftHaloBehind(zodiacGroup, [17.5, -0.5, 1.2], 24, 0x7c5cff, 0.24);
 
+    // 3D Crystal Leo Logo (♌ gold-violet) positioned cleanly beneath the 3D Lion
+    this.leoLogoMat = createZodiacLogoMat('/assets/celestial/leo-logo.jpg', 0xfbbf24);
+    this.leoLogoMesh = new THREE.Mesh(artPlaneGeo, this.leoLogoMat);
+    this.leoLogoMesh.userData = { zodiacLogo: 'leo' };
+    this.leoLogoMesh.renderOrder = 3;
+    this.leoLogoGroup.add(this.leoLogoMesh);
+    this.leoLogoHaloMat = addSoftHaloBehind(this.leoLogoGroup, [0, 0, -0.18], 1.55, 0xfbbf24, 0.36);
+    this.leoLogoGroup.position.set(-17.5, -10.8, 3.2);
+    this.leoLogoGroup.rotation.y = 0.14;
+    this.leoLogoGroup.scale.setScalar(4.85);
+
+    // 3D Crystal Pisces Logo (♓ sky-blue-violet) nestled right inside the twin circling Pisces fish
+    this.piscesLogoMat = createZodiacLogoMat('/assets/celestial/pisces-logo.jpg', 0x38bdf8);
+    this.piscesLogoMesh = new THREE.Mesh(artPlaneGeo, this.piscesLogoMat);
+    this.piscesLogoMesh.userData = { zodiacLogo: 'pisces' };
+    this.piscesLogoMesh.renderOrder = 3;
+    this.piscesLogoGroup.add(this.piscesLogoMesh);
+    this.piscesLogoHaloMat = addSoftHaloBehind(this.piscesLogoGroup, [0, 0, -0.18], 1.55, 0x38bdf8, 0.36);
+    this.piscesLogoGroup.position.set(17.5, -0.6, 3.2);
+    this.piscesLogoGroup.rotation.y = -0.14;
+    this.piscesLogoGroup.scale.setScalar(4.85);
+
+    this.zodiacLogoHoverTargets = [this.leoLogoMesh, this.piscesLogoMesh];
+
     // Flowing cosmic stardust stream bridging Leo -> Heart -> Pisces
     const streamCount = this.profile.isMobile ? 48 : 96;
     const streamPos = new Float32Array(streamCount * 3);
@@ -1681,11 +1805,18 @@ export class GalaxyExperience {
     });
     this.materials.push(streamMat);
 
-    zodiacGroup.add(this.leoMesh, this.zodiacHeartMesh, this.piscesMesh, new THREE.Points(streamGeo, streamMat));
+    zodiacGroup.add(
+      this.leoMesh,
+      this.zodiacHeartMesh,
+      this.piscesMesh,
+      this.leoLogoGroup,
+      this.piscesLogoGroup,
+      new THREE.Points(streamGeo, streamMat),
+    );
     this.celestialBackdropGroup.add(zodiacGroup);
 
     registerVisitable(
-      new THREE.BoxGeometry(48, 22, 8),
+      new THREE.BoxGeometry(48, 28, 10),
       zodiacCenter,
       new THREE.Vector3(0, 0.5, 0),
       new THREE.Vector3(0, 2, 34),
@@ -2803,6 +2934,7 @@ export class GalaxyExperience {
     if (!state.isEntered || state.isModalOpen) {
       this.isHoveringBlackHole = false;
       this.isHoveringPhoto = false;
+      this.hoveredZodiacLogo = null;
       this.renderer.domElement.style.cursor = 'default';
       return;
     }
@@ -2841,15 +2973,25 @@ export class GalaxyExperience {
 
     if (this.isHoveringPhoto) {
       this.isHoveringBlackHole = false;
+      this.hoveredZodiacLogo = null;
       this.renderer.domElement.style.cursor = 'pointer';
     } else {
       const bhHits = this.raycaster.intersectObject(this.clickProxyMesh, false);
       this.isHoveringBlackHole = bhHits.length > 0;
       if (this.isHoveringBlackHole) {
+        this.hoveredZodiacLogo = null;
         this.renderer.domElement.style.cursor = 'pointer';
       } else {
-        const visitHits = this.raycaster.intersectObjects(this.visitableProxies, false);
-        this.renderer.domElement.style.cursor = visitHits.length > 0 ? 'pointer' : 'grab';
+        const logoHits = this.raycaster.intersectObjects(this.zodiacLogoHoverTargets, false);
+        if (logoHits.length > 0) {
+          const hitTag = logoHits[0].object.userData.zodiacLogo;
+          this.hoveredZodiacLogo = hitTag === 'leo' || hitTag === 'pisces' ? hitTag : null;
+          this.renderer.domElement.style.cursor = 'pointer';
+        } else {
+          this.hoveredZodiacLogo = null;
+          const visitHits = this.raycaster.intersectObjects(this.visitableProxies, false);
+          this.renderer.domElement.style.cursor = visitHits.length > 0 ? 'pointer' : 'grab';
+        }
       }
     }
   }
@@ -3173,6 +3315,37 @@ export class GalaxyExperience {
     this.zodiacHeartMesh.position.y = 1.2 + Math.sin(this.simTime * 1.05 + 0.4) * 0.45;
     const hScale = 16 * (1 + Math.sin(this.simTime * 1.4) * 0.028);
     this.zodiacHeartMesh.scale.set(hScale, hScale, 1);
+
+    // 3D Crystal Zodiac Logos (Leo ♌ & Pisces ♓): phase-offset floating, subtle pulse & smooth ~400ms hover scale(1.1)
+    const logoBaseScale = isPortrait ? 4.35 : 4.85;
+    this.leoLogoHover = THREE.MathUtils.damp(
+      this.leoLogoHover,
+      this.hoveredZodiacLogo === 'leo' ? 1 : 0,
+      7.5,
+      dt,
+    );
+    this.piscesLogoHover = THREE.MathUtils.damp(
+      this.piscesLogoHover,
+      this.hoveredZodiacLogo === 'pisces' ? 1 : 0,
+      7.5,
+      dt,
+    );
+
+    const leoPulse = 0.5 + 0.5 * Math.sin(this.simTime * 1.9 + 0.3);
+    this.leoLogoGroup.position.y = -10.8 + Math.sin(this.simTime * 0.85 - 0.85) * 0.36;
+    this.leoLogoGroup.rotation.z = Math.sin(this.simTime * 0.55 - 0.7) * 0.032;
+    this.leoLogoGroup.scale.setScalar(logoBaseScale * (1.0 + this.leoLogoHover * 0.1 + leoPulse * 0.018));
+    this.leoLogoMat.uniforms.uPulse.value = leoPulse;
+    this.leoLogoMat.uniforms.uHover.value = this.leoLogoHover;
+    this.leoLogoHaloMat.opacity = 0.34 + leoPulse * 0.16 + this.leoLogoHover * 0.18;
+
+    const piscesPulse = 0.5 + 0.5 * Math.sin(this.simTime * 1.9 + 2.1);
+    this.piscesLogoGroup.position.y = -0.6 + Math.cos(this.simTime * 0.78 + 0.2) * 0.36;
+    this.piscesLogoGroup.rotation.z = Math.sin(this.simTime * 0.48 + 1.55) * 0.035;
+    this.piscesLogoGroup.scale.setScalar(logoBaseScale * (1.0 + this.piscesLogoHover * 0.1 + piscesPulse * 0.018));
+    this.piscesLogoMat.uniforms.uPulse.value = piscesPulse;
+    this.piscesLogoMat.uniforms.uHover.value = this.piscesLogoHover;
+    this.piscesLogoHaloMat.opacity = 0.34 + piscesPulse * 0.16 + this.piscesLogoHover * 0.18;
 
     // Slow axial rotation of real 3D Saturn, Gas Planet & Cratered Moon
     this.saturnGroup.rotation.y = this.simTime * 0.08;
