@@ -338,9 +338,13 @@ export default function App() {
     uiTime >= TIMELINE.LYRICODE_TRANSITION_START &&
     uiTime < TIMELINE.FINALE_START + 2.1;
 
-  // Show aesthetic glowing "MyPinoyyy" mark during Galaxy Scene 2 (hidden cleanly during Lyricode or sub-pages)
+  // Show aesthetic glowing "MyPinoyyy" mark during Galaxy Scene 2 & Finale (hidden cleanly during Lyricode or sub-pages)
   const showMyPinoyyy =
-    isHome && hasEntered && !showFlowers && uiTime < TIMELINE.LYRICODE_TRANSITION_START;
+    isHome &&
+    siteUnlocked &&
+    hasEntered &&
+    !showFlowers &&
+    (uiTime < TIMELINE.LYRICODE_TRANSITION_START || uiTime >= TIMELINE.FINALE_START);
 
   return (
     <main className="relative w-screen h-[100dvh] overflow-hidden bg-[#020108] select-none">
@@ -424,6 +428,19 @@ export default function App() {
               }}
             >
               MyPinoyyy
+            </span>
+          </div>
+          <div className="mt-1.5 flex justify-center">
+            <span
+              className="inline-flex items-center gap-1.5 px-3 py-0.5 rounded-full text-[10px] sm:text-[11px] tracking-[0.08em] text-[#f5e9ff]/90"
+              style={{
+                backgroundColor: 'rgba(18, 10, 42, 0.58)',
+                border: '1px solid rgba(236, 198, 255, 0.28)',
+              }}
+            >
+              <span>Ruang Zodiak: Leo</span>
+              <span className="text-[#ff82cc]">♥</span>
+              <span>Pisces</span>
             </span>
           </div>
         </div>

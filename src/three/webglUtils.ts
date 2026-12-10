@@ -267,3 +267,72 @@ export function createResizedPhotoTexture(
   tex.needsUpdate = true;
   return tex;
 }
+
+/**
+ * Generates a glowing zodiac / starlight symbol sprite texture (e.g. ♌, ♥, ♓).
+ */
+export function createZodiacGlyphTexture(
+  symbol: string,
+  glowColor: string,
+  coreColor = '#fff7ff',
+  size = 128,
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const half = size / 2;
+
+  const grad = ctx.createRadialGradient(half, half, 4, half, half, half * 0.92);
+  grad.addColorStop(0.0, glowColor + '66');
+  grad.addColorStop(0.5, glowColor + '22');
+  grad.addColorStop(1.0, glowColor + '00');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+
+  ctx.save();
+  ctx.font = `600 ${Math.round(size * 0.5)}px Georgia, serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.shadowColor = glowColor;
+  ctx.shadowBlur = size * 0.16;
+  ctx.fillStyle = coreColor;
+  ctx.fillText(symbol, half, half + 2);
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
+ * Generates a soft atmospheric banded gas-giant planet texture (for distant Saturn / cosmic planets).
+ */
+export function createBandedPlanetTexture(
+  colors: string[],
+  size = 128,
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+
+  const grad = ctx.createLinearGradient(0, 0, 0, size);
+  colors.forEach((c, idx) => {
+    grad.addColorStop(idx / Math.max(1, colors.length - 1), c);
+  });
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+
+  for (let i = 0; i < 14; i++) {
+    const y = (i / 14) * size;
+    ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.08)' : 'rgba(20,10,45,0.12)';
+    ctx.fillRect(0, y, size, size / 22);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}

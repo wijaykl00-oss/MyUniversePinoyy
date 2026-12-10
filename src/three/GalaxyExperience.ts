@@ -6,10 +6,12 @@ import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { COUPLE_PHOTOS, TIMELINE } from '../data/assets';
 import {
+  createBandedPlanetTexture,
   createHeartSparkleTexture,
   createNebulaCloudTexture,
   createResizedPhotoTexture,
   createSoftGlowTexture,
+  createZodiacGlyphTexture,
   detectSoftwareWebGL,
   getMobilePerformanceProfile,
   MobilePerformanceProfile,
@@ -65,6 +67,7 @@ interface OrbitPhotoItem {
   focusAmount: number;
   glideAmount: number;
   worldPos: THREE.Vector3;
+  customPinnedPos: THREE.Vector3 | null;
 }
 
 interface InwardParticle {
@@ -340,6 +343,23 @@ export class GalaxyExperience {
   private wormholeCoreMat!: THREE.ShaderMaterial;
   private backdropMat!: THREE.ShaderMaterial;
 
+  // Deep-space Zodiac Area (Leo ♥ Pisces), Flapping 3D Starlight Pegasus & Distant Planets
+  private celestialBackdropGroup = new THREE.Group();
+  private pegasusGroup = new THREE.Group();
+  private pegasusLeftWing!: THREE.Mesh;
+  private pegasusRightWing!: THREE.Mesh;
+  private pegasusTrailPoints!: THREE.Points;
+  private pegasusTrailPositions!: Float32Array;
+  private saturnGroup = new THREE.Group();
+  private gasPlanetMesh!: THREE.Mesh;
+
+  // Finale (4:33) Free Drag-and-Drop Photo Interaction
+  private draggingPhotoIdx: number | null = null;
+  private dragPlane = new THREE.Plane();
+  private dragOffset = new THREE.Vector3();
+  private dragHitPoint = new THREE.Vector3();
+  private camForward = new THREE.Vector3();
+
   // Deep-space cosmic atmosphere
   private starMat!: THREE.ShaderMaterial;
   private dustMat!: THREE.ShaderMaterial;
@@ -515,6 +535,7 @@ export class GalaxyExperience {
     this.buildNebulaClouds();
     this.buildBlackHole(heartTex);
     this.buildWormholeBridge();
+    this.buildZodiacAndCelestialBackdrop(glowTex);
     this.buildInwardAccretionStream(glowTex);
     this.buildCouplePhotoOrbit();
     this.buildCosmicFireflies(glowTex);
@@ -1361,6 +1382,300 @@ export class GalaxyExperience {
     this.scene.add(this.wormholeGroup);
   }
 
+  /**
+   * Deep-space background Zodiac Area (Leo ♌ - Heart ♥ - Pisces ♓),
+   * Flying 3D Starlight Pegasus with flapping wings & stardust trail,
+   * and distant ringed Saturn, gas planet & crescent moon.
+   */
+  private buildZodiacAndCelestialBackdrop(glowTex: THREE.CanvasTexture): void {
+    // Helper to build a glowing starlight constellation from 2D star points + edge pairs
+    const addConstellation = (
+      pts: Array<[number, number]>,
+      edges: Array<[number, number]>,
+      offset: [number, number, number],
+      colorHex: number,
+      glyphSymbol: string,
+      glyphGlow: string,
+      glyphOffset: [number, number],
+    ) => {
+      const lineCoords: number[] = [];
+      for (const [a, b] of edges) {
+        lineCoords.push(
+          pts[a][0] + offset[0], pts[a][1] + offset[1], offset[2],
+          pts[b][0] + offset[0], pts[b][1] + offset[1], offset[2],
+        );
+      }
+      const lGeo = new THREE.BufferGeometry();
+      lGeo.setAttribute('position', new THREE.Float32BufferAttribute(lineCoords, 3));
+      this.geometries.push(lGeo);
+      const lMat = new THREE.LineBasicMaterial({
+        color: colorHex,
+        transparent: true,
+        opacity: 0.62,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      this.materials.push(lMat);
+      this.celestialBackdropGroup.add(new THREE.LineSegments(lGeo, lMat));
+
+      // Glowing star nodes at each constellation vertex
+      const starCoords: number[] = [];
+      for (const [x, y] of pts) {
+        starCoords.push(x + offset[0], y + offset[1], offset[2] + 0.15);
+      }
+      const sGeo = new THREE.BufferGeometry();
+      sGeo.setAttribute('position', new THREE.Float32BufferAttribute(starCoords, 3));
+      this.geometries.push(sGeo);
+      const sMat = new THREE.PointsMaterial({
+        size: 1.55,
+        map: glowTex,
+        color: colorHex,
+        transparent: true,
+        opacity: 0.92,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      this.materials.push(sMat);
+      this.celestialBackdropGroup.add(new THREE.Points(sGeo, sMat));
+
+      // Luminous zodiac glyph sprite
+      const glyphTex = createZodiacGlyphTexture(glyphSymbol, glyphGlow, '#fff6ff', 128);
+      this.textures.push(glyphTex);
+      const spMat = new THREE.SpriteMaterial({
+        map: glyphTex,
+        transparent: true,
+        opacity: 0.92,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      this.materials.push(spMat);
+      const sp = new THREE.Sprite(spMat);
+      sp.position.set(offset[0] + glyphOffset[0], offset[1] + glyphOffset[1], offset[2] + 0.3);
+      sp.scale.setScalar(4.4);
+      this.celestialBackdropGroup.add(sp);
+    };
+
+    // 1. LEO (♌) gold-pink constellation at far upper-left background
+    const leoPts: Array<[number, number]> = [
+      [-6.5, -2.5], [-4.2, -0.5], [-2.0, -1.8], [0.8, -1.4],
+      [2.6, 0.8], [4.2, 2.5], [3.0, 4.2], [1.2, 4.4], [0.4, 2.8], [1.8, 1.8],
+    ];
+    const leoEdges: Array<[number, number]> = [
+      [0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 6], [6, 7], [7, 8], [8, 9], [9, 4], [1, 8],
+    ];
+    addConstellation(leoPts, leoEdges, [-21, 7.2, -34], 0xffbe88, '♌', '#ff9ec8', [-1.2, 1.2]);
+
+    // 2. HEART (♥) pink constellation emblem at center-upper background
+    const heartPts: Array<[number, number]> = [];
+    const heartEdges: Array<[number, number]> = [];
+    const hSteps = 14;
+    for (let i = 0; i < hSteps; i++) {
+      const p = evalHeart2D((i / hSteps) * Math.PI * 2, 0.24);
+      heartPts.push([p.x, p.y]);
+      heartEdges.push([i, (i + 1) % hSteps]);
+    }
+    addConstellation(heartPts, heartEdges, [0, 10.6, -38], 0xff78c8, '♥', '#ff4cb4', [0, 0.2]);
+
+    // 3. PISCES (♓) cyan-pink twin-fish V-constellation at far upper-right background
+    const piscesPts: Array<[number, number]> = [
+      [-5.2, 2.6], [-3.8, 3.6], [-2.6, 2.2], [-3.8, 1.2],
+      [-1.5, 0.4], [0.6, -1.4], [2.4, -3.2],
+      [3.8, -1.2], [5.2, 0.8], [6.4, 2.2], [5.4, 3.2], [4.2, 2.2],
+    ];
+    const piscesEdges: Array<[number, number]> = [
+      [0, 1], [1, 2], [2, 3], [3, 0], [2, 4], [4, 5], [5, 6],
+      [6, 7], [7, 8], [8, 9], [9, 10], [10, 11], [11, 8],
+    ];
+    addConstellation(piscesPts, piscesEdges, [21, 7.2, -34], 0x7ae8ff, '♓', '#ff88d4', [1.2, 0.8]);
+
+    // 4. Delicate curved starlight bridge connecting Leo ♌ -> ♥ -> Pisces ♓
+    const bridgeCurve = new THREE.QuadraticBezierCurve3(
+      new THREE.Vector3(-19, 8.2, -35),
+      new THREE.Vector3(0, 11.4, -38),
+      new THREE.Vector3(19, 8.2, -35),
+    );
+    const bridgePts = bridgeCurve.getPoints(48);
+    const bridgeGeo = new THREE.BufferGeometry().setFromPoints(bridgePts);
+    this.geometries.push(bridgeGeo);
+    const bridgeMat = new THREE.LineBasicMaterial({
+      color: 0xffb8e6,
+      transparent: true,
+      opacity: 0.34,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.materials.push(bridgeMat);
+    this.celestialBackdropGroup.add(new THREE.Line(bridgeGeo, bridgeMat));
+
+    // 5. Flying 3D Starlight Pegasus (far upper-left sky) with flapping articulated wings & stardust trail
+    const pegasusMat = new THREE.MeshBasicMaterial({
+      color: 0xffe4fa,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+    });
+    this.materials.push(pegasusMat);
+
+    // Sculpted ethereal starlight horse torso, neck & head
+    const bodyGeo = new THREE.CapsuleGeometry(0.45, 1.5, 6, 12);
+    bodyGeo.rotateZ(Math.PI / 2 - 0.18);
+    const neckGeo = new THREE.CapsuleGeometry(0.24, 0.9, 6, 10);
+    const headGeo = new THREE.ConeGeometry(0.26, 0.72, 8);
+    headGeo.rotateZ(-Math.PI / 2 - 0.35);
+    this.geometries.push(bodyGeo, neckGeo, headGeo);
+
+    const bodyMesh = new THREE.Mesh(bodyGeo, pegasusMat);
+    const neckMesh = new THREE.Mesh(neckGeo, pegasusMat);
+    neckMesh.position.set(1.0, 0.55, 0);
+    neckMesh.rotation.z = -0.45;
+    const headMesh = new THREE.Mesh(headGeo, pegasusMat);
+    headMesh.position.set(1.45, 0.92, 0);
+    this.pegasusGroup.add(bodyMesh, neckMesh, headMesh);
+
+    // Sculpted feathered 3D starlight wing shape (left & right articulated wings)
+    const wingShape = new THREE.Shape();
+    wingShape.moveTo(0, 0);
+    wingShape.quadraticCurveTo(-0.6, 1.5, -2.4, 2.3);
+    wingShape.quadraticCurveTo(-1.8, 1.1, -2.1, 0.65);
+    wingShape.quadraticCurveTo(-1.1, 0.35, -1.4, -0.05);
+    wingShape.quadraticCurveTo(-0.5, 0.1, 0, 0);
+    const wingGeo = new THREE.ShapeGeometry(wingShape, 12);
+    this.geometries.push(wingGeo);
+
+    const wingMat = new THREE.MeshBasicMaterial({
+      color: 0xf6c4ff,
+      transparent: true,
+      opacity: 0.72,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    });
+    this.materials.push(wingMat);
+
+    this.pegasusLeftWing = new THREE.Mesh(wingGeo, wingMat);
+    this.pegasusLeftWing.position.set(0.2, 0.35, 0.25);
+    this.pegasusRightWing = new THREE.Mesh(wingGeo, wingMat);
+    this.pegasusRightWing.position.set(0.2, 0.35, -0.25);
+    this.pegasusGroup.add(this.pegasusLeftWing, this.pegasusRightWing);
+
+    this.pegasusGroup.position.set(-16, 16.5, -35);
+    this.pegasusGroup.scale.setScalar(1.35);
+    this.celestialBackdropGroup.add(this.pegasusGroup);
+
+    // Trailing stardust behind Pegasus
+    const trailCount = this.profile.isMobile ? 28 : 54;
+    this.pegasusTrailPositions = new Float32Array(trailCount * 3);
+    for (let i = 0; i < trailCount; i++) {
+      const frac = i / trailCount;
+      this.pegasusTrailPositions[i * 3] = -16 - frac * 14 + (Math.random() - 0.5) * 0.8;
+      this.pegasusTrailPositions[i * 3 + 1] = 16.5 - Math.sin(frac * 3.1) * 1.8 + (Math.random() - 0.5) * 0.8;
+      this.pegasusTrailPositions[i * 3 + 2] = -35 + (Math.random() - 0.5) * 1.0;
+    }
+    const trailGeo = new THREE.BufferGeometry();
+    trailGeo.setAttribute('position', new THREE.BufferAttribute(this.pegasusTrailPositions, 3));
+    this.geometries.push(trailGeo);
+    const trailMat = new THREE.PointsMaterial({
+      size: 0.75,
+      map: glowTex,
+      color: 0xffc6ec,
+      transparent: true,
+      opacity: 0.75,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.materials.push(trailMat);
+    this.pegasusTrailPoints = new THREE.Points(trailGeo, trailMat);
+    this.celestialBackdropGroup.add(this.pegasusTrailPoints);
+
+    // 6. Distant Ringed Saturn (upper-right deep space)
+    const saturnTex = createBandedPlanetTexture(['#5a3b6e', '#c88c96', '#f2c4a2', '#b87fa8', '#462a5e'], 128);
+    this.textures.push(saturnTex);
+    const saturnSphereGeo = new THREE.SphereGeometry(3.4, 24, 18);
+    const saturnMat = new THREE.MeshStandardMaterial({
+      map: saturnTex,
+      roughness: 0.78,
+      metalness: 0.08,
+      emissive: 0x261436,
+      emissiveIntensity: 0.35,
+    });
+    const saturnRingGeo = new THREE.RingGeometry(4.4, 7.6, 56);
+    saturnRingGeo.rotateX(Math.PI / 2);
+    const saturnRingMat = new THREE.MeshBasicMaterial({
+      color: 0xe6c0d8,
+      transparent: true,
+      opacity: 0.42,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.geometries.push(saturnSphereGeo, saturnRingGeo);
+    this.materials.push(saturnMat, saturnRingMat);
+
+    const saturnBody = new THREE.Mesh(saturnSphereGeo, saturnMat);
+    const saturnRing = new THREE.Mesh(saturnRingGeo, saturnRingMat);
+    saturnRing.rotation.x = 0.34;
+    saturnRing.rotation.z = 0.24;
+    this.saturnGroup.add(saturnBody, saturnRing);
+    this.saturnGroup.position.set(22, 16.5, -42);
+    this.celestialBackdropGroup.add(this.saturnGroup);
+
+    // 7. Distant Violet-Blue Gas Planet
+    const gasTex = createBandedPlanetTexture(['#2b2272', '#5248b8', '#7d72e4', '#382a82'], 96);
+    this.textures.push(gasTex);
+    const gasGeo = new THREE.SphereGeometry(2.1, 20, 16);
+    const gasMat = new THREE.MeshStandardMaterial({
+      map: gasTex,
+      roughness: 0.72,
+      emissive: 0x1e1858,
+      emissiveIntensity: 0.45,
+    });
+    this.geometries.push(gasGeo);
+    this.materials.push(gasMat);
+    this.gasPlanetMesh = new THREE.Mesh(gasGeo, gasMat);
+    this.gasPlanetMesh.position.set(10.5, 18.2, -46);
+    this.celestialBackdropGroup.add(this.gasPlanetMesh);
+
+    // 8. Distant Crescent Moon & tiny rocky moons
+    const moonTex = createZodiacGlyphTexture('☽', '#d8c8ff', '#fff8ff', 96);
+    this.textures.push(moonTex);
+    const moonMat = new THREE.SpriteMaterial({
+      map: moonTex,
+      transparent: true,
+      opacity: 0.78,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+    this.materials.push(moonMat);
+    const moonSprite = new THREE.Sprite(moonMat);
+    moonSprite.position.set(-24.5, 18.5, -42);
+    moonSprite.scale.setScalar(5.2);
+    this.celestialBackdropGroup.add(moonSprite);
+
+    const tinyMoonGeo = new THREE.IcosahedronGeometry(0.65, 1);
+    const tinyMoonMat = new THREE.MeshStandardMaterial({
+      color: 0x9b88c8,
+      emissive: 0x35225c,
+      roughness: 0.65,
+    });
+    this.geometries.push(tinyMoonGeo);
+    this.materials.push(tinyMoonMat);
+    const miniCoords: Array<[number, number, number, number]> = [
+      [-28, 12, -38, 1.1],
+      [29, 10, -40, 1.3],
+      [18, -11, -36, 1.0],
+    ];
+    for (const [x, y, z, sc] of miniCoords) {
+      const m = new THREE.Mesh(tinyMoonGeo, tinyMoonMat);
+      m.position.set(x, y, z);
+      m.scale.setScalar(sc);
+      this.celestialBackdropGroup.add(m);
+    }
+
+    this.scene.add(this.celestialBackdropGroup);
+  }
+
   private buildInwardAccretionStream(glowTex: THREE.CanvasTexture): void {
     const count = this.profile.isLowEnd ? 60 : this.profile.isMobile ? 95 : 380;
     this.inwardPositions = new Float32Array(count * 3);
@@ -1642,6 +1957,7 @@ export class GalaxyExperience {
         focusAmount: 0,
         glideAmount: 0,
         worldPos: new THREE.Vector3(),
+        customPinnedPos: null,
       };
 
       this.applyPhotoAspect(item, item.aspect);
@@ -2253,6 +2569,23 @@ export class GalaxyExperience {
       return;
     }
 
+    // Handle Finale (4:33) Free Photo Drag-and-Drop (photo moves freely & stays where dropped!)
+    if (this.draggingPhotoIdx !== null && this.activePointers.has(e.pointerId)) {
+      this.dragMoved = Math.hypot(e.clientX - this.dragStartX, e.clientY - this.dragStartY);
+      const item = this.photoItems[this.draggingPhotoIdx];
+      if (item && this.dragMoved > 4) {
+        this.raycaster.setFromCamera(this.pointerNDC, this.camera);
+        if (this.raycaster.ray.intersectPlane(this.dragPlane, this.dragHitPoint)) {
+          const target = this.dragHitPoint.clone().add(this.dragOffset);
+          // Clamp within comfortable 3D space so photos never get lost off-infinity
+          if (target.length() > 36) target.setLength(36);
+          item.customPinnedPos = target;
+        }
+        this.renderer.domElement.style.cursor = 'grabbing';
+      }
+      return;
+    }
+
     if (this.activePointers.has(e.pointerId)) {
       const prev = this.activePointers.get(e.pointerId)!;
       const dx = e.clientX - prev.x;
@@ -2316,7 +2649,36 @@ export class GalaxyExperience {
       this.isDragging = false;
       this.wasPinching = false;
       this.lastPinchDist = 0;
+      this.draggingPhotoIdx = null;
+
+      // In Finale (including 4:33 / 4:33), allow grabbing & dragging any photo freely to a new permanent spot!
+      if (state.audioTime >= TIMELINE.FINALE_START) {
+        const rect = this.renderer.domElement.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          this.pointerNDC.set(
+            ((e.clientX - rect.left) / rect.width) * 2 - 1,
+            -((e.clientY - rect.top) / rect.height) * 2 + 1,
+          );
+          this.raycaster.setFromCamera(this.pointerNDC, this.camera);
+          const photoHits = this.raycaster.intersectObjects(this.clickablePhotos, false);
+          if (photoHits.length > 0) {
+            const idx = photoHits[0].object.userData.photoIndex;
+            if (typeof idx === 'number' && this.photoItems[idx]) {
+              const item = this.photoItems[idx];
+              this.draggingPhotoIdx = idx;
+              this.camera.getWorldDirection(this.camForward);
+              this.dragPlane.setFromNormalAndCoplanarPoint(this.camForward, item.worldPos);
+              if (this.raycaster.ray.intersectPlane(this.dragPlane, this.dragHitPoint)) {
+                this.dragOffset.subVectors(item.worldPos, this.dragHitPoint);
+              } else {
+                this.dragOffset.set(0, 0, 0);
+              }
+            }
+          }
+        }
+      }
     } else if (this.activePointers.size === 2) {
+      this.draggingPhotoIdx = null;
       this.wasPinching = true;
       const pts = Array.from(this.activePointers.values());
       this.lastPinchDist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
@@ -2329,6 +2691,14 @@ export class GalaxyExperience {
 
     const state = this.getState();
     const tapTolerance = e.pointerType === 'touch' ? 14 : 8;
+    const wasPhotoDrag = this.draggingPhotoIdx !== null && this.dragMoved >= tapTolerance;
+    this.draggingPhotoIdx = null;
+    if (wasPhotoDrag) {
+      this.isDragging = false;
+      this.renderer.domElement.style.cursor = 'grab';
+      return;
+    }
+
     const wasTap = !this.wasPinching && this.dragMoved < tapTolerance && this.activePointers.size === 0;
     this.isDragging = this.activePointers.size > 0;
     if (this.activePointers.size < 2) {
@@ -2524,9 +2894,32 @@ export class GalaxyExperience {
     this.wormholeMat.uniforms.uPulse.value = this.clickPulse + climaxEnergy * 0.7;
     this.wormholeCoreMat.uniforms.uTime.value = this.simTime;
     this.wormholeCoreMat.uniforms.uPulse.value = this.clickPulse + climaxEnergy * 0.7;
-    // Keep 2-way wormhole aligned diagonally relative to camera azimuth so upper-right & lower-left funnels stay iconic!
-    this.wormholeGroup.rotation.y = Math.atan2(this.camera.position.x, this.camera.position.z);
+    // Keep 2-way wormhole & deep-space Zodiac backdrop aligned gracefully with camera azimuth
+    const camAzim = Math.atan2(this.camera.position.x, this.camera.position.z);
+    this.wormholeGroup.rotation.y = camAzim;
+    this.celestialBackdropGroup.rotation.y = camAzim;
     this.backdropMat.uniforms.uTime.value = this.simTime;
+
+    // Animate Flying 3D Starlight Pegasus (flapping wings + graceful glide + shimmering trail)
+    const flap = Math.sin(this.simTime * 4.4);
+    this.pegasusLeftWing.rotation.x = 0.25 + flap * 0.55;
+    this.pegasusRightWing.rotation.x = -0.25 - flap * 0.55;
+    const pegX = -16 + Math.sin(this.simTime * 0.25) * 3.4;
+    const pegY = 16.5 + Math.cos(this.simTime * 0.55) * 1.1;
+    this.pegasusGroup.position.set(pegX, pegY, -35);
+    this.pegasusGroup.rotation.z = Math.cos(this.simTime * 0.55) * 0.08;
+    const trailN = this.pegasusTrailPositions.length / 3;
+    for (let i = 0; i < trailN; i++) {
+      const frac = i / trailN;
+      this.pegasusTrailPositions[i * 3] = pegX - 1.2 - frac * 13.5;
+      this.pegasusTrailPositions[i * 3 + 1] =
+        pegY - Math.sin(frac * 3.2 - this.simTime * 1.4) * 1.3 - frac * 1.4;
+    }
+    (this.pegasusTrailPoints.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+
+    // Slow celestial rotation of distant Saturn & gas planet
+    this.saturnGroup.rotation.y = this.simTime * 0.08;
+    this.gasPlanetMesh.rotation.y = -this.simTime * 0.1;
 
     // Update stars, volumetric dust & slow-drifting nebulae
     this.starMat.uniforms.uTime.value = this.simTime;
@@ -2755,27 +3148,35 @@ export class GalaxyExperience {
         }
       }
 
-      if (gatherP > 0.001) {
-        const yNorm = 1 - ((i + 0.5) / totalPhotos) * 2;
-        const latR = Math.sqrt(Math.max(0, 1 - yNorm * yNorm));
-        const theta = i * goldenAngle + sphereSlowSpin;
-        const breathe = 1 + Math.sin(this.simTime * 1.0 + i * 0.7) * 0.015;
-        const rSph = sphereRadius * breathe;
-
-        const gx = Math.cos(theta) * latR * rSph;
-        const gy = yNorm * rSph;
-        const gz = Math.sin(theta) * latR * rSph;
-
-        const fx = THREE.MathUtils.lerp(_v1.x, gx, gatherP);
-        const fy = THREE.MathUtils.lerp(_v1.y, gy, gatherP);
-        const fz = THREE.MathUtils.lerp(_v1.z, gz, gatherP);
-        const len = Math.hypot(fx, fy, fz) || 1;
-        const targetLen = THREE.MathUtils.lerp(curRx, rSph, gatherP) + Math.sin(gatherP * Math.PI) * 1.8;
-        const scaleR = targetLen / len;
-
-        item.worldPos.set(fx * scaleR, fy * scaleR, fz * scaleR);
+      // If user dragged this photo freely during Finale (e.g. at 4:33 / 4:33), keep it permanently at its dropped spot!
+      if (inFinale && item.customPinnedPos) {
+        item.worldPos.lerp(item.customPinnedPos, Math.min(1, dt * 16));
       } else {
-        item.worldPos.copy(_v1);
+        if (!inFinale && item.customPinnedPos) {
+          item.customPinnedPos = null;
+        }
+        if (gatherP > 0.001) {
+          const yNorm = 1 - ((i + 0.5) / totalPhotos) * 2;
+          const latR = Math.sqrt(Math.max(0, 1 - yNorm * yNorm));
+          const theta = i * goldenAngle + sphereSlowSpin;
+          const breathe = 1 + Math.sin(this.simTime * 1.0 + i * 0.7) * 0.015;
+          const rSph = sphereRadius * breathe;
+
+          const gx = Math.cos(theta) * latR * rSph;
+          const gy = yNorm * rSph;
+          const gz = Math.sin(theta) * latR * rSph;
+
+          const fx = THREE.MathUtils.lerp(_v1.x, gx, gatherP);
+          const fy = THREE.MathUtils.lerp(_v1.y, gy, gatherP);
+          const fz = THREE.MathUtils.lerp(_v1.z, gz, gatherP);
+          const len = Math.hypot(fx, fy, fz) || 1;
+          const targetLen = THREE.MathUtils.lerp(curRx, rSph, gatherP) + Math.sin(gatherP * Math.PI) * 1.8;
+          const scaleR = targetLen / len;
+
+          item.worldPos.set(fx * scaleR, fy * scaleR, fz * scaleR);
+        } else {
+          item.worldPos.copy(_v1);
+        }
       }
 
       item.group.position.copy(item.worldPos);
