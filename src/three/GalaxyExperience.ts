@@ -281,13 +281,13 @@ export class GalaxyExperience {
     this.beamSegments = this.profile.isMobile ? 24 : 48;
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x110928);
-    this.scene.fog = new THREE.FogExp2(0x150c32, 0.0014);
+    this.scene.background = new THREE.Color(0x050312);
+    this.scene.fog = new THREE.FogExp2(0x07041a, 0.0022);
 
     const w = Math.max(1, container.clientWidth);
     const h = Math.max(1, container.clientHeight);
-    this.camera = new THREE.PerspectiveCamera(w < h ? 54 : 44, w / h, 0.1, 460);
-    this.camera.position.set(0, 10, w < h ? 42 : 35);
+    this.camera = new THREE.PerspectiveCamera(w < h ? 55 : 45, w / h, 0.1, 440);
+    this.camera.position.set(0, 11, w < h ? 42 : 35);
     this.camera.lookAt(0, 0, 0);
 
     this.renderer = new THREE.WebGLRenderer({
@@ -296,7 +296,7 @@ export class GalaxyExperience {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.2;
+    this.renderer.toneMappingExposure = 1.14;
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : this.profile.maxPixelRatio);
     this.renderer.setSize(w, h);
     this.renderer.domElement.style.display = 'block';
@@ -312,20 +312,19 @@ export class GalaxyExperience {
       pmrem.dispose();
     }
 
-    // Bright, romantic ambient purple & pearl-white cosmic lighting
-    const hemi = new THREE.HemisphereLight(0xeee2ff, 0x261554, this.profile.isMobile ? 1.65 : 1.45);
+    // Balanced romantic ambient cosmic lighting (original mood, clear photos)
+    const hemi = new THREE.HemisphereLight(0xdccaff, 0x12092a, this.profile.isMobile ? 1.45 : 1.25);
     this.scene.add(hemi);
-    const key = new THREE.DirectionalLight(0xfff2ff, this.profile.isMobile ? 1.6 : 1.45);
+    const key = new THREE.DirectionalLight(0xffeaf8, this.profile.isMobile ? 1.5 : 1.35);
     key.position.set(16, 22, 18);
     this.scene.add(key);
-    const coreLight = new THREE.PointLight(0xb88cff, 3.2, 54, 1.4);
+    const coreLight = new THREE.PointLight(0x9e6cff, 2.9, 50, 1.5);
     coreLight.position.set(0, 0, 0);
     this.scene.add(coreLight);
 
     const glowTex = createSoftGlowTexture(this.profile.isMobile ? 96 : 128);
     this.textures.push(glowTex);
 
-    this.buildCosmicSkyDome();
     this.buildStarfieldAndDust(glowTex);
     this.buildNebulaClouds();
     this.buildBlackHole();
@@ -364,50 +363,6 @@ export class GalaxyExperience {
     this.renderer.domElement.addEventListener('webglcontextlost', this.boundContextLost);
 
     this.tick();
-  }
-
-  /**
-   * Bright, dreamy romantic cosmic sky dome (lavender, deep violet, midnight blue, soft rose-pink).
-   * Eliminates pitch-black void while costing only 1 lightweight GPU draw call.
-   */
-  private buildCosmicSkyDome(): void {
-    const skyGeo = new THREE.SphereGeometry(280, 28, 20);
-    this.geometries.push(skyGeo);
-    const skyMat = new THREE.ShaderMaterial({
-      vertexShader: `
-        varying vec3 vDir;
-        void main() {
-          vDir = normalize(position);
-          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-        }
-      `,
-      fragmentShader: `
-        varying vec3 vDir;
-        void main() {
-          float y = vDir.y;
-          float band = exp(-abs(y + vDir.x * 0.25) * 3.2);
-          float pinkGlow = smoothstep(-0.35, 0.75, vDir.x * 0.6 - y * 0.55) * 0.55;
-          float blueGlow = smoothstep(-0.4, 0.8, -vDir.x * 0.6 + y * 0.6) * 0.5;
-
-          vec3 midnight = vec3(0.08, 0.06, 0.20);
-          vec3 deepViolet = vec3(0.22, 0.13, 0.44);
-          vec3 lavenderBand = vec3(0.38, 0.24, 0.62);
-          vec3 softPink = vec3(0.56, 0.26, 0.52);
-          vec3 cosmicBlue = vec3(0.14, 0.24, 0.54);
-
-          vec3 col = mix(midnight, deepViolet, 0.45 + 0.55 * band);
-          col = mix(col, lavenderBand, band * 0.58);
-          col = mix(col, softPink, pinkGlow * (0.35 + 0.4 * band));
-          col = mix(col, cosmicBlue, blueGlow * 0.42);
-          gl_FragColor = vec4(col, 1.0);
-        }
-      `,
-      side: THREE.BackSide,
-      depthWrite: false,
-    });
-    this.materials.push(skyMat);
-    const skyMesh = new THREE.Mesh(skyGeo, skyMat);
-    this.scene.add(skyMesh);
   }
 
   private buildStarfieldAndDust(glowTex: THREE.CanvasTexture): void {
@@ -586,13 +541,13 @@ export class GalaxyExperience {
   }
 
   private buildNebulaClouds(): void {
-    // Bright, luminous romantic cosmic nebulae inspired by reference: lavender, soft pink, violet & cosmic blue
+    // Original balanced romantic cosmic nebulae: deep violet, lavender, midnight blue & soft pink
     const allNebulae = [
-      { pos: [-34, 16, -64], scale: 148, c1: '#7d44d6', c2: '#e288c8', rot: 0.25, seed: 1.3 },
-      { pos: [40, -14, -68], scale: 156, c1: '#2856b8', c2: '#8a52e0', rot: -0.4, seed: 3.7 },
-      { pos: [0, 22, -82], scale: 168, c1: '#5a32b8', c2: '#ec96cf', rot: 0.8, seed: 5.1 },
-      { pos: [-50, -16, 20], scale: 130, c1: '#2c54b4', c2: '#9b5ce6', rot: 1.2, seed: 7.4 },
-      { pos: [48, 16, 24], scale: 135, c1: '#6e3cc8', c2: '#5082e4', rot: -0.9, seed: 9.2 },
+      { pos: [-36, 16, -66], scale: 136, c1: '#4a1d96', c2: '#b34696', rot: 0.25, seed: 1.3 },
+      { pos: [42, -14, -70], scale: 144, c1: '#14307c', c2: '#6432b8', rot: -0.4, seed: 3.7 },
+      { pos: [0, 24, -84], scale: 156, c1: '#2d186e', c2: '#c04e9e', rot: 0.8, seed: 5.1 },
+      { pos: [-52, -16, 20], scale: 120, c1: '#18347c', c2: '#7a34b0', rot: 1.2, seed: 7.4 },
+      { pos: [50, 16, 24], scale: 126, c1: '#3c1e86', c2: '#25529c', rot: -0.9, seed: 9.2 },
     ];
     const nebulaConfigs = this.profile.isMobile ? allNebulae.slice(0, 3) : allNebulae;
 
@@ -606,7 +561,7 @@ export class GalaxyExperience {
       const mat = new THREE.MeshBasicMaterial({
         map: tex,
         transparent: true,
-        opacity: 0.68,
+        opacity: 0.46,
         depthWrite: false,
         side: THREE.DoubleSide,
         blending: THREE.AdditiveBlending,
@@ -624,8 +579,7 @@ export class GalaxyExperience {
   }
 
   private buildBlackHole(): void {
-    // Grand cinematic Black Hole centerpiece matching reference proportions
-    this.blackHoleGroup.scale.setScalar(1.24);
+    this.blackHoleGroup.scale.setScalar(1.16);
 
     // 1. Event Horizon Sphere with warm pearl-white & royal-violet photon-ring Fresnel rim
     const sphereSegs = this.profile.isMobile ? 36 : 64;

@@ -1,5 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { CinemaAudioBar } from './components/CinemaAudioBar';
+import { EntryPasswordGate } from './components/EntryPasswordGate';
 import { FlowerOpening } from './components/FlowerOpening';
 import { GalaxyCanvas } from './components/GalaxyCanvas';
 import { LyricodeStage } from './components/LyricodeStage';
@@ -37,6 +38,16 @@ export default function App() {
   const transitionPulseFiredRef = useRef(false);
   const modalOpenRef = useRef(false);
   const isHomeActiveRef = useRef(true);
+  const siteUnlockedRef = useRef(false);
+
+  // Session-based entry password gate (required at start of every new browser session)
+  const [siteUnlocked, setSiteUnlocked] = useState<boolean>(() => {
+    try {
+      return sessionStorage.getItem('mypinoyyy_session_unlocked') === '1';
+    } catch {
+      return false;
+    }
+  });
 
   // Minimal React UI state for scene visibility, navigation, photo modal & audio dock
   const [activePage, setActivePage] = useState<AppPage>('home');
@@ -52,6 +63,16 @@ export default function App() {
 
   modalOpenRef.current = selectedPhotoIndex !== null;
   isHomeActiveRef.current = activePage === 'home';
+  siteUnlockedRef.current = siteUnlocked;
+
+  const handleSiteUnlock = useCallback(() => {
+    try {
+      sessionStorage.setItem('mypinoyyy_session_unlocked', '1');
+    } catch {
+      // ignore storage restrictions
+    }
+    setSiteUnlocked(true);
+  }, []);
 
   // Sync single master timeline from audio.currentTime (fallback clock ONLY if browser blocks or audio errors)
   useEffect(() => {
@@ -286,7 +307,7 @@ export default function App() {
       isEntered: enteredRef.current,
       portalRequested: portalRequestedRef.current,
       isModalOpen: modalOpenRef.current,
-      isPageActive: isHomeActiveRef.current,
+      isPageActive: siteUnlockedRef.current && isHomeActiveRef.current,
     }),
     [],
   );
@@ -341,8 +362,11 @@ export default function App() {
         opacity={lyricodeOpacity}
       />
 
-      {/* SCENE 1: Realistic 3D Blooming Rose Canopy Opening (only rendered on Home) */}
-      {isHome && showFlowers && (
+      {/* 3D ROMANTIC ENTRY PASSWORD GATE (050804) — appears before Flower Opening on every new session */}
+      {!siteUnlocked && <EntryPasswordGate onUnlock={handleSiteUnlock} />}
+
+      {/* SCENE 1: Realistic 3D Blooming Rose Canopy Opening (starts right after password gate unlocks) */}
+      {siteUnlocked && isHome && showFlowers && (
         <FlowerOpening
           onStartJourney={handleStartJourney}
           onTransitionComplete={handleFlowerTransitionComplete}
@@ -350,7 +374,7 @@ export default function App() {
       )}
 
       {/* PRIVATE ROMANTIC 3D ROOMS (PAP Hari Ini, Main Bareng, Kotak Surat, Album Kenangan) */}
-      {!isHome && (
+      {siteUnlocked && !isHome && (
         <Suspense
           fallback={
             <div className="scene-3d-shell fixed inset-0 z-30 flex items-center justify-center text-sm text-[#d8ccff]">
@@ -365,12 +389,14 @@ export default function App() {
         </Suspense>
       )}
 
-      {/* Elegant Responsive 3D Navigation (unobtrusive pill on Home, one-hand dock on rooms) */}
-      <NavBar3D
-        activePage={activePage}
-        onSelectPage={(page) => setActivePage(page)}
-        isCinemaMode={isHome}
-      />
+      {/* Elegant Responsive 3D Navigation (shown once unlocked) */}
+      {siteUnlocked && (
+        <NavBar3D
+          activePage={activePage}
+          onSelectPage={(page) => setActivePage(page)}
+          isCinemaMode={isHome}
+        />
+      )}
 
       {/* Bright, Elegant Luminous Frosted-Glass "MyPinoyyy" Signature */}
       {showMyPinoyyy && (

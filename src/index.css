@@ -1,4 +1,4 @@
-@import "tailwindcss";
+﻿@import "tailwindcss";
 
 :root {
   --font-display: 'Cormorant Garamond', Georgia, serif;
@@ -63,166 +63,321 @@ body,
 }
 
 /* =====================================================================
-   ROMANTIC 3D CINEMATIC LYRIC VISUALIZER (Zero Coding / Pure Lyrics)
+   ORIGINAL LYRICODE STAGE ENGINE STYLES (Preserved & Integrated)
    ===================================================================== */
-.lv-stage {
+.lyricode-stage {
+  --hit: 0;
+  --wc0: #ff2bd6;
+  --wc1: #ff9bea;
   position: relative;
   width: 100%;
   height: 100%;
   overflow: hidden;
   display: flex;
-  align-items: center;
-  justify-content: center;
+  flex-direction: column;
+  font-family: var(--mono);
+  font-size: 15px;
   user-select: none;
+  color: var(--text);
 }
 
-/* Soft atmospheric readability veil centered behind lyrics (lets Galaxy & photos shine through) */
-.lv-scrim {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  background:
-    radial-gradient(62% 40% at 50% 46%, rgba(10, 6, 26, 0.52) 0%, rgba(7, 4, 18, 0.24) 55%, transparent 82%),
-    radial-gradient(ellipse at 50% 50%, transparent 52%, rgba(4, 2, 14, 0.56) 100%);
-}
-
-/* Delicate floating light particles behind lyrics */
-.lv-particles {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  overflow: hidden;
-}
-
-.lv-particle {
-  position: absolute;
-  border-radius: 9999px;
-  opacity: 0.45;
-  animation: lv-drift ease-in-out infinite;
-  will-change: transform, opacity;
-}
-
-@keyframes lv-drift {
-  0%, 100% {
-    transform: translate3d(0, 0, 0) scale(0.9);
-    opacity: 0.22;
-  }
-  50% {
-    transform: translate3d(0, -18px, 0) scale(1.25);
-    opacity: 0.65;
-  }
-}
-
-.lv-viewport {
+.lyricode-stage .main {
   position: relative;
-  width: 100%;
-  height: 100%;
-  perspective: 1000px;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+  /* Translucent cosmic backdrop so the 3D Black Hole, Neon Light Beam & Focused Photo shine through */
+  background:
+    radial-gradient(68% 36% at 50% 0%, rgba(37, 216, 255, 0.14), transparent 72%),
+    radial-gradient(65% 48% at 50% 100%, rgba(255, 43, 214, 0.2), rgba(138, 92, 255, 0.1) 52%, transparent 78%),
+    linear-gradient(180deg, rgba(12, 8, 34, 0.42) 0%, rgba(8, 6, 22, 0.34) 48%, rgba(5, 4, 12, 0.52) 100%);
+}
+
+/* Moving synthwave floor grid from original Lyricode (100% GPU-composited transform, zero repaints) */
+.lyricode-stage .grid {
+  position: absolute;
+  left: -60%;
+  right: -60%;
+  bottom: 0;
+  height: 52%;
+  overflow: hidden;
+  transform-origin: 50% 100%;
+  transform: perspective(24em) rotateX(62deg);
+  opacity: 0.2;
+  -webkit-mask-image: linear-gradient(to top, #000 0%, transparent 82%);
+  mask-image: linear-gradient(to top, #000 0%, transparent 82%);
+  pointer-events: none;
+  contain: layout paint style;
+  will-change: opacity;
+}
+
+.lyricode-stage .grid::before {
+  content: "";
+  position: absolute;
+  inset: -2.2em -2.2em 0 0;
+  background-image:
+    linear-gradient(rgba(255, 43, 214, 0.72) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(37, 216, 255, 0.72) 1px, transparent 1px);
+  background-size: 2.2em 2.2em;
+  animation: lyricode-gridmove 1.8s linear infinite;
+  will-change: transform;
+}
+
+@keyframes lyricode-gridmove {
+  from {
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    transform: translate3d(2.2em, 2.2em, 0);
+  }
+}
+
+.lyricode-stage .viewport {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  contain: strict;
+}
+
+.lyricode-stage .world {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: max-content;
+  transform-origin: 0 0;
+  padding: 1em 0 2em;
+  will-change: transform;
+  backface-visibility: hidden;
+}
+
+.lyricode-stage .line {
+  position: relative;
   display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0 1.25rem;
+  min-width: 100%;
+  height: 1.6em;
+  line-height: 1.6em;
+  white-space: pre;
+  padding-right: 4em;
   contain: layout style;
 }
 
-.lv-camera {
-  position: relative;
-  width: 100%;
-  max-width: min(860px, 92vw);
-  height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transform-style: preserve-3d;
-  will-change: transform;
-  backface-visibility: hidden;
+.lyricode-stage .line.active {
+  background: linear-gradient(90deg, rgba(37, 216, 255, 0.2), rgba(255, 43, 214, 0.08) 62%, transparent);
+  box-shadow:
+    inset 0.16em 0 0 var(--cyan),
+    0 0 1.2em rgba(37, 216, 255, calc(0.16 + var(--hit) * 0.35));
 }
 
-.lv-stack {
-  position: relative;
-  width: 100%;
-  height: 14rem;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transform-style: preserve-3d;
-}
-
-.lv-line {
-  position: absolute;
-  left: 0;
-  right: 0;
-  text-align: center;
-  font-family: var(--font-display);
-  font-style: italic;
-  font-weight: 500;
-  font-size: clamp(1.55rem, 4.6vw, 3.35rem);
-  line-height: 1.32;
-  letter-spacing: 0.015em;
-  color: #faf5ff;
-  text-wrap: balance;
-  padding: 0 0.5rem;
-  transition:
-    opacity 0.72s cubic-bezier(0.22, 1, 0.36, 1),
-    transform 0.78s cubic-bezier(0.22, 1, 0.36, 1),
-    filter 0.72s cubic-bezier(0.22, 1, 0.36, 1);
-  will-change: transform, opacity;
-  backface-visibility: hidden;
-}
-
-.lv-role-hidden {
+.lyricode-stage .gutter {
+  flex: none;
+  width: 2.6em;
+  padding-right: 1.1em;
+  text-align: right;
+  color: var(--muted);
   opacity: 0;
-  visibility: hidden;
-  transform: translate3d(0, 38px, -110px) scale(0.84);
-  filter: blur(8px);
 }
 
-.lv-role-prev {
-  opacity: 0.34;
-  visibility: visible;
-  color: #d8c8f8;
-  transform: translate3d(0, -118%, -75px) scale(0.78);
-  filter: blur(1.4px);
-  text-shadow: 0 2px 14px rgba(8, 4, 24, 0.8);
+.lyricode-stage .line.active .gutter {
+  color: #8ff6ff;
+  text-shadow: 0 0 0.6em var(--cyan);
 }
 
-.lv-role-active {
-  opacity: 1;
-  visibility: visible;
-  transform: translate3d(0, 0, 0) scale(1);
-  filter: blur(0px);
+.lyricode-stage .code {
+  display: block;
+}
+
+/* Neon syntax tokens */
+.lyricode-stage .t {
   text-shadow:
-    0 2px 18px rgba(6, 3, 20, 0.92),
-    0 0 24px rgba(186, 146, 255, 0.36);
+    0 0 0.3em color-mix(in srgb, currentColor 78%, transparent),
+    0 0 0.95em color-mix(in srgb, currentColor 45%, transparent),
+    0 1px 6px rgba(3, 2, 12, 0.92);
 }
 
-.lv-role-next {
-  opacity: 0.16;
-  visibility: visible;
-  color: #cbb8f4;
-  transform: translate3d(0, 118%, -85px) scale(0.8);
-  filter: blur(3px);
+.lyricode-stage .t.kw {
+  color: var(--c-kw);
+}
+.lyricode-stage .t.kc {
+  color: var(--c-ctrl);
+}
+.lyricode-stage .t.str {
+  color: var(--c-str);
+}
+.lyricode-stage .t.fn {
+  color: var(--c-fn);
+}
+.lyricode-stage .t.ty {
+  color: var(--c-ty);
+}
+.lyricode-stage .t.num {
+  color: var(--c-num);
+}
+.lyricode-stage .t.cmt {
+  color: var(--c-cmt);
+  font-style: italic;
+  text-shadow: 0 0 0.5em rgba(111, 123, 184, 0.55);
+}
+.lyricode-stage .t.var {
+  color: var(--c-var);
+}
+.lyricode-stage .t.p,
+.lyricode-stage .t.ws {
+  color: var(--text);
+  text-shadow: 0 0 0.4em rgba(214, 217, 255, 0.4);
 }
 
-.lv-word {
+.lyricode-stage .t.hint {
   display: inline-block;
-  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), color 0.26s ease, text-shadow 0.26s ease;
-  will-change: transform;
+  margin-right: 0.3em;
+  padding: 0 0.4em;
+  background: rgba(37, 216, 255, 0.14);
+  color: #8ff6ff;
+  border: 1px solid rgba(37, 216, 255, 0.55);
+  border-radius: 0.35em;
+  box-shadow:
+    0 0 0.6em rgba(37, 216, 255, 0.45),
+    inset 0 0 0.5em rgba(37, 216, 255, 0.2);
+  font-size: 0.82em;
+  line-height: 1.3;
+  vertical-align: 0.08em;
 }
 
-.lv-space {
-  display: inline;
-  white-space: pre-wrap;
+/* Neon pink highlight behind the word currently being typed */
+.lyricode-stage .t.word {
+  border-radius: 0.22em;
+  padding: 0 0.14em;
+  margin: 0 -0.14em;
+  transition: background-color 0.15s, box-shadow 0.15s;
+}
+.lyricode-stage .t.word.w0 {
+  --wc: var(--wc0);
+}
+.lyricode-stage .t.word.w1 {
+  --wc: var(--wc1);
+}
+.lyricode-stage .t.word.w2 {
+  --wc: var(--wc2);
+}
+.lyricode-stage .t.word.w3 {
+  --wc: var(--wc3);
+}
+.lyricode-stage .t.word-on {
+  background-color: var(--wc);
+  color: #1b0a14 !important;
+  text-shadow: none;
+  box-shadow:
+    0 0 0.5em var(--wc),
+    0 0 1.5em color-mix(in srgb, var(--wc) 65%, transparent);
 }
 
-/* Highlighted word currently being sung: gentle rose-lavender glow + subtle 3D lift */
-.lv-word-active {
-  color: #ffe2f6;
-  transform: scale(1.065) translateY(-1px);
-  text-shadow:
-    0 0 14px rgba(242, 149, 214, 0.75),
-    0 0 30px rgba(176, 128, 255, 0.55),
-    0 2px 12px rgba(8, 4, 24, 0.9);
+/* Wavy underline on marked strings */
+.lyricode-stage .t.str[class*="mk-"] {
+  text-decoration-line: underline;
+  text-decoration-style: wavy;
+  text-decoration-thickness: 0.08em;
+  text-underline-offset: 0.24em;
+}
+.lyricode-stage .t.str.mk-warn {
+  text-decoration-color: var(--warn);
+}
+.lyricode-stage .t.str.mk-error {
+  text-decoration-color: var(--err);
+}
+.lyricode-stage .t.str.mk-info {
+  text-decoration-color: var(--info);
+}
+.lyricode-stage .t.str.mk-ok {
+  text-decoration-color: var(--ok);
+}
+
+.lyricode-stage .caret {
+  display: inline-block;
+  width: 0.12em;
+  height: 1.15em;
+  margin-left: 0.02em;
+  vertical-align: -0.2em;
+  background: #fff;
+  box-shadow:
+    0 0 0.4em #fff,
+    0 0 0.9em var(--cyan),
+    0 0 1.6em var(--cyan);
+  animation: lyricode-blink 1s steps(1) infinite;
+}
+.lyricode-stage .caret.typing {
+  animation: none;
+}
+
+@keyframes lyricode-blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+.lyricode-stage .badge {
+  display: inline-block;
+  margin-left: 1.5em;
+  padding: 0.08em 0.85em;
+  border: 1px solid;
+  border-radius: 2em;
+  font-size: 0.6em;
+  line-height: 1.7;
+  vertical-align: 0.12em;
+  text-shadow: 0 0 0.5em currentColor;
+  box-shadow:
+    0 0 0.8em currentColor,
+    inset 0 0 0.6em color-mix(in srgb, currentColor 35%, transparent);
+  opacity: 0;
+  transform: translateX(-0.5em);
+  transition: opacity 0.35s, transform 0.35s;
+}
+.lyricode-stage .badge::before {
+  content: "";
+  display: inline-block;
+  width: 0.5em;
+  height: 0.5em;
+  margin-right: 0.6em;
+  border-radius: 50%;
+  background: currentColor;
+  box-shadow: 0 0 0.6em currentColor;
+}
+.lyricode-stage .badge.on {
+  opacity: 1;
+  transform: none;
+}
+.lyricode-stage .k-warn {
+  color: var(--warn);
+  background: rgba(255, 208, 0, 0.12);
+}
+.lyricode-stage .k-error {
+  color: var(--err);
+  background: rgba(255, 59, 107, 0.12);
+}
+.lyricode-stage .k-info {
+  color: var(--info);
+  background: rgba(37, 216, 255, 0.12);
+}
+.lyricode-stage .k-ok {
+  color: var(--ok);
+  background: rgba(57, 255, 160, 0.12);
+}
+
+.lyricode-stage .vignette {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: radial-gradient(ellipse at 50% 45%, transparent 48%, rgba(5, 2, 20, 0.72) 100%);
+}
+
+.lyricode-stage .scan {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  mix-blend-mode: overlay;
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(255, 255, 255, 0.05) 0 1px,
+    transparent 1px 3px
+  );
 }
 
 /* Custom subtle range scrubber for the cinema audio bar */
@@ -245,7 +400,7 @@ input[type="range"].cinema-range::-webkit-slider-thumb {
   margin-top: -4px;
   border-radius: 9999px;
   background: #f5d0fe;
-  box-shadow: 0 0 10px rgba(186, 146, 255, 0.85);
+  box-shadow: 0 0 10px rgba(37, 216, 255, 0.85);
 }
 input[type="range"].cinema-range::-moz-range-track {
   height: 3px;
@@ -258,35 +413,46 @@ input[type="range"].cinema-range::-moz-range-thumb {
   border: none;
   border-radius: 9999px;
   background: #f5d0fe;
-  box-shadow: 0 0 10px rgba(186, 146, 255, 0.85);
+  box-shadow: 0 0 10px rgba(37, 216, 255, 0.85);
 }
 
-/* Mobile GPU & Touch Optimizations: pure transform + opacity for 60fps lyrics without heavy blur */
+/* Mobile GPU & Touch Optimizations: crisp neon legibility without heavy blur/shadow raster lag */
 @media (max-width: 768px), (pointer: coarse) {
-  .lv-viewport {
-    align-items: flex-start;
-    padding-top: 24dvh;
+  .lyricode-stage .scan {
+    display: none;
   }
-  .lv-camera {
-    height: auto;
+  .lyricode-stage .t {
+    text-shadow: 0 1px 2px rgba(3, 2, 12, 0.88);
   }
-  .lv-stack {
-    height: 11rem;
+  .lyricode-stage .t.cmt,
+  .lyricode-stage .t.p,
+  .lyricode-stage .t.ws {
+    text-shadow: none;
   }
-  .lv-line {
-    font-size: clamp(1.38rem, 6.2vw, 2.15rem);
-    filter: none !important;
-    transition:
-      opacity 0.58s cubic-bezier(0.22, 1, 0.36, 1),
-      transform 0.62s cubic-bezier(0.22, 1, 0.36, 1);
+  .lyricode-stage .line.active {
+    box-shadow: inset 0.16em 0 0 var(--cyan);
   }
-  .lv-role-active {
-    text-shadow: 0 2px 10px rgba(6, 3, 20, 0.9);
+  .lyricode-stage .line.active .gutter {
+    text-shadow: none;
   }
-  .lv-word-active {
-    text-shadow:
-      0 0 10px rgba(242, 149, 214, 0.65),
-      0 1px 8px rgba(6, 3, 20, 0.9);
+  .lyricode-stage .t.word {
+    transition: background-color 0.12s;
+  }
+  .lyricode-stage .t.word-on {
+    box-shadow: 0 0 0.35em var(--wc);
+  }
+  .lyricode-stage .t.hint {
+    box-shadow: none;
+  }
+  .lyricode-stage .caret {
+    box-shadow: 0 0 0.35em var(--cyan);
+  }
+  .lyricode-stage .badge {
+    text-shadow: none;
+    box-shadow: none;
+  }
+  .lyricode-stage .badge::before {
+    box-shadow: none;
   }
   input[type="range"].cinema-range::-webkit-slider-thumb {
     width: 15px;
@@ -299,18 +465,13 @@ input[type="range"].cinema-range::-moz-range-thumb {
   }
 }
 
-@media (max-height: 500px) and (orientation: landscape) {
-  .lv-viewport {
-    align-items: center;
-    padding-top: 0;
-  }
-  .lv-line {
-    font-size: clamp(1.25rem, 4.2vw, 1.95rem);
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
-  .lv-particle,
+  .lyricode-stage .badge {
+    transition: none;
+  }
+  .lyricode-stage .grid::before {
+    animation: none;
+  }
   .floating-3d,
   .mascot-float {
     animation: none !important;

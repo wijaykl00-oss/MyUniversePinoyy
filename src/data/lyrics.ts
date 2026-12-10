@@ -4,15 +4,23 @@ export interface LyricLineConfig {
   text: string;
 }
 
-export const LYRIC_VISUALIZER_CONFIG = {
-  tilt: { x: 3.2, y: 5.5, z: 1.2 },
-  perspective: 1000,
+/**
+ * Original Lyricode engine camera, zoom, tilt & pink word-highlight configuration.
+ */
+export const LYRICODE_CONFIG = {
+  fontSize: 28,
+  outroSeconds: 7,
+  wordColors: ['#ff2bd6', '#ff9bea'],
+  wordHighlight: 'follow' as const,
+  zoom: 0.94,
+  typingKick: 0.028,
+  tilt: { z: 6.5, y: 13, x: 5.5 },
+  perspective: 820,
 };
 
 /**
- * Exact verbatim lyrics and exact absolute timestamps (in seconds).
- * 01:48 = 108s ... 04:06 = 246s.
- * Every lyric and timestamp is preserved verbatim in exact order.
+ * Pure verbatim Indonesian lyrics with exact absolute timestamps (01:48 = 108s -> 04:06 = 246s).
+ * Zero programming syntax or code symbols — strictly song lyrics only.
  */
 export const LYRICODE_LINES: LyricLineConfig[] = [
   { t: 108, end: 112.1, text: 'Aku selalu bermimpi tentang' },
@@ -28,7 +36,7 @@ export const LYRICODE_LINES: LyricLineConfig[] = [
   { t: 156, end: 160.3, text: 'Karena telah ku habiskan sisa cintaku' },
   { t: 161, end: 164.6, text: 'Hanya untukmu' },
   { t: 167, end: 171.8, text: 'Untukmu, hidup dan matiku' },
-  // Instrumental pause 167s -> 181s (previous lyric lingers gently until 03:01)
+  // Instrumental pause 167s -> 181s (line 13 stays gleaming cleanly until 03:01)
   { t: 181, end: 184.8, text: 'Bila musim berganti' },
   { t: 186, end: 189.8, text: 'Sampai waktu terhenti' },
   { t: 191, end: 194.8, text: 'Walau dunia membenci' },
