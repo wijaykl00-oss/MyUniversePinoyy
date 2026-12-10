@@ -128,6 +128,43 @@ export function createSoftGlowTexture(size = 128): THREE.CanvasTexture {
 }
 
 /**
+ * Generates a crisp glowing mini heart sparkle sprite texture for interactive burst particles.
+ */
+export function createHeartSparkleTexture(size = 64): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d')!;
+  const half = size / 2;
+
+  // Soft pink outer glow
+  const glow = ctx.createRadialGradient(half, half, 0, half, half, half);
+  glow.addColorStop(0.0, 'rgba(255, 220, 245, 0.9)');
+  glow.addColorStop(0.45, 'rgba(255, 92, 184, 0.45)');
+  glow.addColorStop(1.0, 'rgba(255, 43, 150, 0.0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(0, 0, size, size);
+
+  // Crisp glowing heart silhouette in center
+  ctx.save();
+  ctx.translate(half, half * 1.04);
+  const s = size * 0.28;
+  ctx.beginPath();
+  ctx.moveTo(0, s * 0.85);
+  ctx.bezierCurveTo(-s * 1.35, s * 0.05, -s * 1.15, -s * 1.05, 0, -s * 0.32);
+  ctx.bezierCurveTo(s * 1.15, -s * 1.05, s * 1.35, s * 0.05, 0, s * 0.85);
+  ctx.closePath();
+  ctx.fillStyle = '#fff5fb';
+  ctx.fill();
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+/**
  * Pre-bakes a rich, organic multi-layered cosmic nebula cloud onto a lightweight CanvasTexture.
  * Eliminates expensive per-pixel multi-octave FBM noise fragment shaders on mobile GPUs
  * while producing velvety, banding-free purple/blue/pink space nebulae.
