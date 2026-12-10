@@ -1,6 +1,7 @@
-import { ChevronLeft, ChevronRight, X } from 'lucide-react';
-import { useEffect, useRef } from 'react';
+import { ChevronLeft, ChevronRight, Download, X } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
 import { COUPLE_PHOTOS } from '../data/assets';
+import { downloadPhotoAsset } from '../utils/download';
 
 interface PhotoHoloModalProps {
   photoIndex: number | null;
@@ -11,6 +12,7 @@ interface PhotoHoloModalProps {
 export function PhotoHoloModal({ photoIndex, onClose, onSelectIndex }: PhotoHoloModalProps) {
   const isOpen = photoIndex !== null && photoIndex >= 0 && photoIndex < COUPLE_PHOTOS.length;
   const swipeStartRef = useRef<{ x: number; y: number } | null>(null);
+  const [downloadNote, setDownloadNote] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen || photoIndex === null) return;
@@ -166,35 +168,58 @@ export function PhotoHoloModal({ photoIndex, onClose, onSelectIndex }: PhotoHolo
             </p>
           </div>
 
-          {/* Prev / Next Navigation Controls (touch-friendly 44px height on mobile) */}
-          <div className="mt-4 sm:mt-6 pt-3 sm:pt-4 border-t border-white/10 flex items-center justify-between gap-2">
+          {/* Download + Prev / Next Navigation Controls (touch-friendly 44px height on mobile) */}
+          <div className="mt-4 sm:mt-6 pt-3 sm:pt-4 border-t border-white/10 space-y-2.5">
             <button
               type="button"
-              onClick={() => onSelectIndex((photoIndex - 1 + total) % total)}
-              aria-label="Foto sebelumnya"
-              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-2 rounded-lg text-[12px] font-medium text-[#d6d9ff] hover:text-white active:scale-95 transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#25d8ff]"
-              style={{
-                backgroundColor: 'rgba(37, 216, 255, 0.1)',
-                border: '1px solid rgba(37, 216, 255, 0.28)',
+              onClick={async () => {
+                const res = await downloadPhotoAsset({
+                  src: photo.src,
+                  filename: `MyUniverse_Memory_${paddedIdx}.jpg`,
+                });
+                const msg = res.message || (res.ok ? `Mengunduh Memory_${paddedIdx}.jpg` : 'Gagal mengunduh');
+                setDownloadNote(msg);
+                window.setTimeout(() => setDownloadNote(null), 2600);
               }}
+              className="btn-3d btn-3d-rose w-full inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl text-[12px] font-semibold text-white cursor-pointer"
             >
-              <ChevronLeft className="w-3.5 h-3.5" />
-              <span>Sebelumnya</span>
+              <Download className="w-3.5 h-3.5" />
+              <span>Download Foto Asli</span>
             </button>
 
-            <button
-              type="button"
-              onClick={() => onSelectIndex((photoIndex + 1) % total)}
-              aria-label="Foto berikutnya"
-              className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-2 rounded-lg text-[12px] font-medium text-[#fff0fb] hover:text-white active:scale-95 transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#ff4fd8]"
-              style={{
-                backgroundColor: 'rgba(255, 43, 214, 0.14)',
-                border: '1px solid rgba(255, 79, 216, 0.34)',
-              }}
-            >
-              <span>Berikutnya</span>
-              <ChevronRight className="w-3.5 h-3.5" />
-            </button>
+            {downloadNote && (
+              <p className="text-center text-[11px] text-[#e8d4ff]">{downloadNote}</p>
+            )}
+
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => onSelectIndex((photoIndex - 1 + total) % total)}
+                aria-label="Foto sebelumnya"
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-2 rounded-lg text-[12px] font-medium text-[#d6d9ff] hover:text-white active:scale-95 transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#25d8ff]"
+                style={{
+                  backgroundColor: 'rgba(138, 92, 255, 0.14)',
+                  border: '1px solid rgba(206, 184, 255, 0.3)',
+                }}
+              >
+                <ChevronLeft className="w-3.5 h-3.5" />
+                <span>Sebelumnya</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onSelectIndex((photoIndex + 1) % total)}
+                aria-label="Foto berikutnya"
+                className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-2 rounded-lg text-[12px] font-medium text-[#fff0fb] hover:text-white active:scale-95 transition-all whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#ff4fd8]"
+                style={{
+                  backgroundColor: 'rgba(216, 108, 176, 0.18)',
+                  border: '1px solid rgba(242, 149, 214, 0.36)',
+                }}
+              >
+                <span>Berikutnya</span>
+                <ChevronRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         </div>
       </div>

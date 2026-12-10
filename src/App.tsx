@@ -1,11 +1,26 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { CinemaAudioBar } from './components/CinemaAudioBar';
 import { FlowerOpening } from './components/FlowerOpening';
 import { GalaxyCanvas } from './components/GalaxyCanvas';
 import { LyricodeStage } from './components/LyricodeStage';
+import { AppPage, NavBar3D } from './components/NavBar3D';
 import { PhotoHoloModal } from './components/PhotoHoloModal';
 import { AUDIO_SRC, TIMELINE } from './data/assets';
 import { GalaxyExperience } from './three/GalaxyExperience';
+
+// Lazy-load secondary 3D rooms so Home (Flowers + Galaxy + Lyricode) loads ultra-fast on mobile
+const PapDailyPage = lazy(() =>
+  import('./components/PapDailyPage').then((m) => ({ default: m.PapDailyPage })),
+);
+const MainBarengPage = lazy(() =>
+  import('./components/MainBarengPage').then((m) => ({ default: m.MainBarengPage })),
+);
+const KotakSuratPage = lazy(() =>
+  import('./components/KotakSuratPage').then((m) => ({ default: m.KotakSuratPage })),
+);
+const AlbumKenanganPage = lazy(() =>
+  import('./components/AlbumKenanganPage').then((m) => ({ default: m.AlbumKenanganPage })),
+);
 
 export default function App() {
   // Single global audio source & timeline
@@ -21,8 +36,10 @@ export default function App() {
   const enteredRef = useRef(false);
   const transitionPulseFiredRef = useRef(false);
   const modalOpenRef = useRef(false);
+  const isHomeActiveRef = useRef(true);
 
-  // Minimal React UI state for scene visibility, photo modal & audio dock
+  // Minimal React UI state for scene visibility, navigation, photo modal & audio dock
+  const [activePage, setActivePage] = useState<AppPage>('home');
   const [hasEntered, setHasEntered] = useState(false);
   const [showFlowers, setShowFlowers] = useState(true);
   const [isPlaying, setIsPlaying] = useState(false);
@@ -34,6 +51,7 @@ export default function App() {
   const [neonPulseBoost, setNeonPulseBoost] = useState(false);
 
   modalOpenRef.current = selectedPhotoIndex !== null;
+  isHomeActiveRef.current = activePage === 'home';
 
   // Sync single master timeline from audio.currentTime (fallback clock ONLY if browser blocks or audio errors)
   useEffect(() => {
@@ -236,8 +254,14 @@ export default function App() {
   // Keyboard shortcuts (Space = play/pause, Arrows = +/-2s, M = mute, H = hide/show controls)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (!enteredRef.current || modalOpenRef.current) return;
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLButtonElement) return;
+      if (!enteredRef.current || modalOpenRef.current || !isHomeActiveRef.current) return;
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLButtonElement ||
+        e.target instanceof HTMLTextAreaElement
+      ) {
+        return;
+      }
       if (e.code === 'Space') {
         e.preventDefault();
         togglePlay();
@@ -262,6 +286,7 @@ export default function App() {
       isEntered: enteredRef.current,
       portalRequested: portalRequestedRef.current,
       isModalOpen: modalOpenRef.current,
+      isPageActive: isHomeActiveRef.current,
     }),
     [],
   );
@@ -285,21 +310,23 @@ export default function App() {
       ? Math.max(0, 1 - (uiTime - TIMELINE.FINALE_START) / 1.8)
       : 1;
   const lyricodeOpacity = lyricodeFadeIn * lyricodeFadeOut;
+  const isHome = activePage === 'home';
   const lyricodeVisible =
+    isHome &&
     hasEntered &&
     uiTime >= TIMELINE.LYRICODE_TRANSITION_START &&
     uiTime < TIMELINE.FINALE_START + 2.1;
 
-  // Show aesthetic glowing neon neo-brutalist "MyPinoyyy" mark during Galaxy Scene 2 (hidden cleanly during Lyricode)
+  // Show aesthetic glowing "MyPinoyyy" mark during Galaxy Scene 2 (hidden cleanly during Lyricode or sub-pages)
   const showMyPinoyyy =
-    hasEntered && !showFlowers && uiTime < TIMELINE.LYRICODE_TRANSITION_START;
+    isHome && hasEntered && !showFlowers && uiTime < TIMELINE.LYRICODE_TRANSITION_START;
 
   return (
     <main className="relative w-screen h-[100dvh] overflow-hidden bg-[#020108] select-none">
-      {/* Single Master Audio Source for All Scenes (never restarts across transitions) */}
+      {/* Single Master Audio Source for All Scenes & Rooms (never restarts or duplicates) */}
       <audio ref={audioRef} src={AUDIO_SRC} preload="auto" playsInline />
 
-      {/* SCENE 2, SCENE 3 & FINALE: 3D Galaxy Black Hole + 703 Dense Circular Orbit Photos + Light Beam + Interactive 360° Orbit & Zoom */}
+      {/* SCENE 2, SCENE 3 & FINALE: 3D Galaxy Black Hole + 3-Layer Elliptical Orbit Photos + Light Beam (pauses automatically when off Home!) */}
       <GalaxyCanvas
         getState={getGalaxyState}
         onBlackHoleClick={handleBlackHoleClick}
@@ -314,13 +341,36 @@ export default function App() {
         opacity={lyricodeOpacity}
       />
 
-      {/* SCENE 1: Realistic 3D Blooming Rose Canopy Opening (parts cleanly into the Galaxy below) */}
-      {showFlowers && (
+      {/* SCENE 1: Realistic 3D Blooming Rose Canopy Opening (only rendered on Home) */}
+      {isHome && showFlowers && (
         <FlowerOpening
           onStartJourney={handleStartJourney}
           onTransitionComplete={handleFlowerTransitionComplete}
         />
       )}
+
+      {/* PRIVATE ROMANTIC 3D ROOMS (PAP Hari Ini, Main Bareng, Kotak Surat, Album Kenangan) */}
+      {!isHome && (
+        <Suspense
+          fallback={
+            <div className="scene-3d-shell fixed inset-0 z-30 flex items-center justify-center text-sm text-[#d8ccff]">
+              Membuka ruang 3D...
+            </div>
+          }
+        >
+          {activePage === 'pap' && <PapDailyPage onBackHome={() => setActivePage('home')} />}
+          {activePage === 'games' && <MainBarengPage onBackHome={() => setActivePage('home')} />}
+          {activePage === 'letters' && <KotakSuratPage onBackHome={() => setActivePage('home')} />}
+          {activePage === 'album' && <AlbumKenanganPage onBackHome={() => setActivePage('home')} />}
+        </Suspense>
+      )}
+
+      {/* Elegant Responsive 3D Navigation (unobtrusive pill on Home, one-hand dock on rooms) */}
+      <NavBar3D
+        activePage={activePage}
+        onSelectPage={(page) => setActivePage(page)}
+        isCinemaMode={isHome}
+      />
 
       {/* Glowing Aesthetic Neon Neo-Brutalist "MyPinoyyy" Signature */}
       {showMyPinoyyy && (
@@ -360,8 +410,8 @@ export default function App() {
         onSelectIndex={(idx) => setSelectedPhotoIndex(idx)}
       />
 
-      {/* Minimal Collapsible Cinema Audio Controls (only shown after entering journey) */}
-      {hasEntered && (
+      {/* Minimal Collapsible Cinema Audio Controls (only shown on Home after entering journey so it never collides with mobile bottom nav) */}
+      {isHome && hasEntered && (
         <CinemaAudioBar
           currentTime={uiTime}
           duration={duration}

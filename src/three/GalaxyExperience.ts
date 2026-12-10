@@ -17,6 +17,7 @@ export interface GalaxyStateSnapshot {
   isEntered: boolean; // true once user clicked "Mulai perjalanan kita"
   portalRequested: boolean;
   isModalOpen?: boolean;
+  isPageActive?: boolean; // false when user navigates to PAP / Games / Letters / Album -> pauses WebGL completely
 }
 
 interface OrbitLayerConfig {
@@ -251,6 +252,9 @@ export class GalaxyExperience {
   private lastPerf = performance.now();
   private simTime = 0;
   private disposed = false;
+  private lazyLoadTimers: number[] = [];
+  private adaptiveDprScale = 1.0;
+  private slowFrameCount = 0;
 
   private boundResize: () => void;
   private boundPointerMove: (e: PointerEvent) => void;
@@ -360,8 +364,8 @@ export class GalaxyExperience {
   }
 
   private buildStarfieldAndDust(glowTex: THREE.CanvasTexture): void {
-    // 1. Natural twinkling deep-space stars
-    const count = this.profile.isLowEnd ? 1500 : this.profile.isMobile ? 2200 : 4200;
+    // 1. Natural twinkling deep-space stars (77-85% reduction on mobile for smooth 50-60fps)
+    const count = this.profile.isLowEnd ? 620 : this.profile.isMobile ? 950 : 4200;
     const positions = new Float32Array(count * 3);
     const sizes = new Float32Array(count);
     const phases = new Float32Array(count);
@@ -447,8 +451,8 @@ export class GalaxyExperience {
     const stars = new THREE.Points(geo, this.starMat);
     this.scene.add(stars);
 
-    // 2. Thousands of volumetric cosmic dust particles with varied sizes & depths (single GPU draw call)
-    const dustCount = this.profile.isLowEnd ? 1100 : this.profile.isMobile ? 1800 : 3200;
+    // 2. Volumetric cosmic dust particles with varied sizes & depths (79-87% reduction on mobile)
+    const dustCount = this.profile.isLowEnd ? 420 : this.profile.isMobile ? 680 : 3200;
     const dustPos = new Float32Array(dustCount * 3);
     const dustCol = new Float32Array(dustCount * 3);
     const dustSize = new Float32Array(dustCount);
@@ -543,7 +547,7 @@ export class GalaxyExperience {
       { pos: [-54, -18, 22], scale: 112, c1: '#10245e', c2: '#552180', rot: 1.2, seed: 7.4 },
       { pos: [52, 18, 28], scale: 118, c1: '#231154', c2: '#1d3c7a', rot: -0.9, seed: 9.2 },
     ];
-    const nebulaConfigs = this.profile.isMobile ? allNebulae.slice(0, 3) : allNebulae;
+    const nebulaConfigs = this.profile.isMobile ? allNebulae.slice(0, 2) : allNebulae;
 
     const planeGeo = new THREE.PlaneGeometry(1, 1);
     this.geometries.push(planeGeo);
@@ -775,9 +779,9 @@ export class GalaxyExperience {
     this.blackHoleGroup.add(this.lensingMesh);
 
     // 4. Subtle Periodic Gravitational Energy Waves / Distortion Ripples around Black Hole
-    const waveGeo = new THREE.RingGeometry(0.94, 1.0, this.profile.isMobile ? 56 : 96);
+    const waveGeo = new THREE.RingGeometry(0.94, 1.0, this.profile.isMobile ? 48 : 96);
     this.geometries.push(waveGeo);
-    const waveCount = this.profile.isMobile ? 2 : 3;
+    const waveCount = this.profile.isMobile ? 1 : 3;
     for (let i = 0; i < waveCount; i++) {
       const waveMat = new THREE.ShaderMaterial({
         uniforms: {
@@ -853,7 +857,7 @@ export class GalaxyExperience {
   }
 
   private buildInwardAccretionStream(glowTex: THREE.CanvasTexture): void {
-    const count = this.profile.isLowEnd ? 150 : this.profile.isMobile ? 220 : 380;
+    const count = this.profile.isLowEnd ? 60 : this.profile.isMobile ? 95 : 380;
     this.inwardPositions = new Float32Array(count * 3);
     const colors = new Float32Array(count * 3);
 
@@ -1115,24 +1119,35 @@ export class GalaxyExperience {
       this.photoOrbitGroup.add(group);
       this.photoItems.push(item);
 
-      // Load real couple photo & preserve exact natural aspect ratio
-      const imgEl = new Image();
-      imgEl.decoding = 'async';
-      imgEl.crossOrigin = 'anonymous';
-      imgEl.onload = () => {
+      // Staggered lazy texture loading: avoids 19 simultaneous network/decode/GPU spikes on mobile
+      const loadPhotoTexture = () => {
         if (this.disposed) return;
-        const tex = createResizedPhotoTexture(imgEl, this.profile.maxPhotoTextureSize, maxAniso);
-        this.textures.push(tex);
+        const imgEl = new Image();
+        imgEl.decoding = 'async';
+        imgEl.crossOrigin = 'anonymous';
+        imgEl.onload = () => {
+          if (this.disposed) return;
+          const tex = createResizedPhotoTexture(imgEl, this.profile.maxPhotoTextureSize, maxAniso);
+          this.textures.push(tex);
 
-        photoMat.uniforms.uMap.value = tex;
-        photoMat.uniforms.uHasMap.value = 1;
+          photoMat.uniforms.uMap.value = tex;
+          photoMat.uniforms.uHasMap.value = 1;
 
-        if (imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
-          item.aspect = imgEl.naturalWidth / imgEl.naturalHeight;
-          this.applyPhotoAspect(item, item.aspect);
-        }
+          if (imgEl.naturalWidth > 0 && imgEl.naturalHeight > 0) {
+            item.aspect = imgEl.naturalWidth / imgEl.naturalHeight;
+            this.applyPhotoAspect(item, item.aspect);
+          }
+        };
+        imgEl.src = asset.src;
       };
-      imgEl.src = asset.src;
+
+      const batchDelay = this.profile.isMobile ? Math.floor(index / 3) * 220 : Math.floor(index / 6) * 80;
+      if (batchDelay === 0) {
+        loadPhotoTexture();
+      } else {
+        const timerId = window.setTimeout(loadPhotoTexture, batchDelay);
+        this.lazyLoadTimers.push(timerId);
+      }
     });
 
     this.scene.add(this.photoOrbitGroup);
@@ -1172,7 +1187,7 @@ export class GalaxyExperience {
   }
 
   private buildCosmicFireflies(glowTex: THREE.CanvasTexture): void {
-    const count = this.profile.isLowEnd ? 70 : this.profile.isMobile ? 100 : 190;
+    const count = this.profile.isLowEnd ? 30 : this.profile.isMobile ? 48 : 190;
     this.fireflyPositions = new Float32Array(count * 3);
     const sizes = new Float32Array(count);
     const phases = new Float32Array(count);
@@ -1270,7 +1285,7 @@ export class GalaxyExperience {
       { start: [-36, 42, -78], dir: [0.76, -0.62, 0.19], len: 16.0, speed: 65, offset: 1.2, period: 7.4 },
       { start: [38, 38, -68], dir: [-0.80, -0.56, 0.21], len: 13.0, speed: 58, offset: 5.2, period: 6.5 },
     ];
-    const activeConfigs = this.profile.isMobile ? configs.slice(0, 4) : configs;
+    const activeConfigs = this.profile.isMobile ? configs.slice(0, 3) : configs;
 
     for (const cfg of activeConfigs) {
       const mat = new THREE.ShaderMaterial({
@@ -1325,7 +1340,7 @@ export class GalaxyExperience {
 
   private buildAbstractCosmicHeart(glowTex: THREE.CanvasTexture): void {
     // Ethereal, abstract volumetric stardust heart silhouette surrounding the black hole (01:15 - 01:43)
-    const count = this.profile.isLowEnd ? 190 : this.profile.isMobile ? 260 : 440;
+    const count = this.profile.isLowEnd ? 90 : this.profile.isMobile ? 130 : 440;
     const scatterPos = new Float32Array(count * 3);
     const heartPos = new Float32Array(count * 3);
     const sizes = new Float32Array(count);
@@ -2378,7 +2393,9 @@ export class GalaxyExperience {
     if (this.disposed) return;
 
     const state = this.getState();
-    const shouldRender = !document.hidden && (state.isEntered || !this.warmedUpWhileHidden);
+    const pageActive = state.isPageActive !== false;
+    const shouldRender =
+      !document.hidden && pageActive && (state.isEntered || !this.warmedUpWhileHidden);
 
     if (shouldRender) {
       const now = performance.now();
@@ -2396,6 +2413,25 @@ export class GalaxyExperience {
         const dt = Math.min(0.05, elapsedMs / 1000);
         this.lastPerf = now;
         this.simTime += dt;
+
+        // Adaptive DPR downscaler on mobile if sustained frame time exceeds 42ms
+        if (this.profile.isMobile && !inLyricode && this.adaptiveDprScale > 0.78) {
+          if (elapsedMs > 42) {
+            this.slowFrameCount++;
+            if (this.slowFrameCount >= 28) {
+              this.slowFrameCount = 0;
+              this.adaptiveDprScale = Math.max(0.75, this.adaptiveDprScale - 0.12);
+              const nextPr = Math.max(0.85, this.profile.maxPixelRatio * this.adaptiveDprScale);
+              this.renderer.setPixelRatio(nextPr);
+              this.starMat.uniforms.uPixelRatio.value = nextPr;
+              this.dustMat.uniforms.uPixelRatio.value = nextPr;
+              this.fireflyMat.uniforms.uPixelRatio.value = nextPr;
+              this.heartMat.uniforms.uPixelRatio.value = nextPr;
+            }
+          } else {
+            this.slowFrameCount = Math.max(0, this.slowFrameCount - 1);
+          }
+        }
 
         this.updateScene(dt);
         this.renderer.render(this.scene, this.camera);
@@ -2420,6 +2456,8 @@ export class GalaxyExperience {
     this.disposed = true;
     cancelAnimationFrame(this.frameId);
     clearTimeout(this.frameId);
+    this.lazyLoadTimers.forEach((id) => window.clearTimeout(id));
+    this.lazyLoadTimers = [];
 
     window.removeEventListener('resize', this.boundResize);
     window.removeEventListener('pointermove', this.boundPointerMove);

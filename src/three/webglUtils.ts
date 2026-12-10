@@ -37,7 +37,7 @@ export function getMobilePerformanceProfile(): MobilePerformanceProfile {
 
   const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
   const maxPixelRatio = isLowEnd
-    ? Math.min(dpr, 1.15)
+    ? Math.min(dpr, 1.05)
     : isMobile
       ? Math.min(dpr, 1.35)
       : Math.min(dpr, 2.0);
@@ -48,7 +48,7 @@ export function getMobilePerformanceProfile(): MobilePerformanceProfile {
     maxPixelRatio,
     // On high-DPR mobile screens, disabling MSAA avoids expensive tile-GPU resolve passes while remaining crisp
     antialias: !isMobile,
-    maxPhotoTextureSize: isLowEnd ? 384 : isMobile ? 512 : 1024,
+    maxPhotoTextureSize: isLowEnd ? 320 : isMobile ? 448 : 1024,
   };
   return cachedMobileProfile;
 }

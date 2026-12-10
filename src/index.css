@@ -472,4 +472,225 @@ input[type="range"].cinema-range::-moz-range-thumb {
   .lyricode-stage .grid::before {
     animation: none;
   }
+  .floating-3d,
+  .mascot-float {
+    animation: none !important;
+  }
+}
+
+/* =====================================================================
+   GLOBAL 3D ROMANTIC DESIGN SYSTEM (Lightweight GPU CSS 3D Transforms)
+   ===================================================================== */
+.scene-3d-shell {
+  background:
+    radial-gradient(80% 50% at 15% 0%, rgba(124, 77, 255, 0.22), transparent 62%),
+    radial-gradient(70% 45% at 88% 12%, rgba(224, 122, 184, 0.16), transparent 60%),
+    radial-gradient(90% 60% at 50% 100%, rgba(46, 26, 98, 0.34), transparent 72%),
+    #060412;
+  color: #f4efff;
+}
+
+.perspective-3d {
+  perspective: 1100px;
+}
+
+.glass-3d {
+  background: linear-gradient(145deg, rgba(24, 18, 52, 0.84) 0%, rgba(12, 9, 30, 0.92) 100%);
+  border: 1px solid rgba(206, 184, 255, 0.22);
+  box-shadow:
+    0 18px 42px rgba(2, 1, 12, 0.62),
+    0 2px 0 rgba(255, 255, 255, 0.08) inset,
+    0 -2px 0 rgba(120, 80, 210, 0.22) inset;
+}
+
+.card-3d {
+  transform-style: preserve-3d;
+  transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.32s ease;
+  will-change: transform;
+}
+
+@media (hover: hover) {
+  .card-3d:hover {
+    transform: translateY(-6px) rotateX(4deg) rotateY(-3deg) scale(1.015);
+    box-shadow:
+      0 26px 52px rgba(2, 1, 14, 0.72),
+      0 0 28px rgba(168, 124, 255, 0.22);
+  }
+}
+
+.card-3d:active {
+  transform: translateY(-1px) scale(0.985);
+}
+
+/* Tactile 3D Button with real extruded depth & pressed state */
+.btn-3d {
+  position: relative;
+  transform: translateY(0);
+  transition: transform 0.14s ease, box-shadow 0.14s ease, filter 0.16s ease;
+  box-shadow:
+    0 5px 0 rgba(58, 30, 114, 0.85),
+    0 12px 24px rgba(4, 2, 16, 0.55),
+    0 1px 0 rgba(255, 255, 255, 0.28) inset;
+}
+
+.btn-3d:hover {
+  filter: brightness(1.07);
+}
+
+.btn-3d:active {
+  transform: translateY(3px);
+  box-shadow:
+    0 2px 0 rgba(58, 30, 114, 0.85),
+    0 5px 12px rgba(4, 2, 16, 0.5),
+    0 1px 0 rgba(255, 255, 255, 0.2) inset;
+}
+
+.btn-3d-rose {
+  background: linear-gradient(145deg, #d86cb0 0%, #9b5de5 100%);
+  border: 1px solid rgba(255, 224, 245, 0.45);
+  box-shadow:
+    0 5px 0 #5b2678,
+    0 12px 26px rgba(155, 93, 229, 0.32),
+    0 1px 0 rgba(255, 255, 255, 0.35) inset;
+}
+
+.btn-3d-rose:active {
+  transform: translateY(3px);
+  box-shadow:
+    0 2px 0 #5b2678,
+    0 5px 12px rgba(155, 93, 229, 0.28),
+    0 1px 0 rgba(255, 255, 255, 0.25) inset;
+}
+
+/* 3D Polaroid Card */
+.polaroid-3d {
+  background: linear-gradient(160deg, #faf6ff 0%, #ede4fb 100%);
+  color: #24183a;
+  border-radius: 14px;
+  padding: 10px 10px 16px;
+  transform-style: preserve-3d;
+  box-shadow:
+    0 16px 32px rgba(3, 1, 16, 0.62),
+    0 4px 0 #c9b7ea,
+    0 0 22px rgba(164, 122, 255, 0.18);
+  transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.32s ease;
+}
+
+@media (hover: hover) {
+  .polaroid-3d:hover {
+    transform: translateY(-8px) rotateX(6deg) rotateY(-4deg) scale(1.03);
+    box-shadow:
+      0 26px 46px rgba(3, 1, 16, 0.72),
+      0 6px 0 #c9b7ea,
+      0 0 32px rgba(216, 134, 206, 0.32);
+  }
+}
+
+/* 3D Flip Card (Games) */
+.flip-scene-3d {
+  perspective: 1200px;
+}
+
+.flip-card-3d {
+  position: relative;
+  transform-style: preserve-3d;
+  transition: transform 0.62s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.flip-card-3d.is-flipped {
+  transform: rotateY(180deg);
+}
+
+.flip-face-3d {
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+}
+
+.flip-face-back {
+  transform: rotateY(180deg);
+}
+
+/* 3D Envelope & Opening Flap + Rising Letter Paper */
+.envelope-stage-3d {
+  perspective: 1000px;
+}
+
+.envelope-3d {
+  position: relative;
+  transform-style: preserve-3d;
+  background: linear-gradient(155deg, #271b4f 0%, #171036 100%);
+  border: 1px solid rgba(214, 188, 255, 0.34);
+  border-radius: 18px;
+  box-shadow:
+    0 18px 36px rgba(2, 1, 14, 0.68),
+    0 5px 0 rgba(92, 62, 168, 0.65),
+    0 1px 0 rgba(255, 255, 255, 0.16) inset;
+  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1), box-shadow 0.35s ease;
+}
+
+.envelope-flap-3d {
+  transform-origin: top center;
+  transition: transform 0.55s cubic-bezier(0.22, 1, 0.36, 1);
+  backface-visibility: hidden;
+}
+
+.envelope-3d.is-open .envelope-flap-3d {
+  transform: rotateX(-165deg);
+}
+
+.envelope-paper-3d {
+  transition: transform 0.6s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.45s ease;
+  transform: translateY(18px) scale(0.96);
+  opacity: 0;
+}
+
+.envelope-3d.is-open .envelope-paper-3d {
+  transform: translateY(0) scale(1);
+  opacity: 1;
+}
+
+@keyframes float-3d {
+  0%, 100% {
+    transform: translateY(0px) rotateZ(0deg);
+  }
+  50% {
+    transform: translateY(-7px) rotateZ(1.5deg);
+  }
+}
+
+.floating-3d {
+  animation: float-3d 4.2s ease-in-out infinite;
+}
+
+.mascot-float {
+  animation: float-3d 3.2s ease-in-out infinite;
+}
+
+@keyframes page-enter-3d {
+  from {
+    opacity: 0;
+    transform: translateY(14px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.page-enter-3d {
+  animation: page-enter-3d 0.34s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+/* Mobile-first lightweight shadow overrides for 3D UI cards */
+@media (max-width: 768px), (pointer: coarse) {
+  .glass-3d {
+    box-shadow:
+      0 10px 24px rgba(2, 1, 12, 0.55),
+      0 1px 0 rgba(255, 255, 255, 0.08) inset;
+  }
+  .polaroid-3d {
+    box-shadow:
+      0 10px 20px rgba(3, 1, 16, 0.55),
+      0 3px 0 #c9b7ea;
+  }
 }
