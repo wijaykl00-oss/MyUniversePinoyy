@@ -62,40 +62,57 @@ export function getMobilePerformanceProfile(): MobilePerformanceProfile {
 }
 
 /**
- * Creates a mobile-GPU-safe WebGLRenderTarget for EffectComposer / UnrealBloomPass.
- * Never uses FloatType (which fails on many Adreno/Mali/Apple mobile GPUs); prefers
- * HalfFloatType when renderable, otherwise falls back cleanly to UnsignedByteType.
+ * Performs a real WebGL framebuffer completeness probe for HalfFloat (RGBA16F)
+ * render targets required by Three.js EffectComposer + UnrealBloomPass.
+ * Prevents mobile GPUs (Mali/Adreno/PowerVR) that lack complete HalfFloat FBO
+ * support from silently rendering blank/black screens.
  */
-export function createCompatibleComposerRenderTarget(
-  renderer: THREE.WebGLRenderer,
-  width: number,
-  height: number,
-  pixelRatio: number,
-): THREE.WebGLRenderTarget {
-  const gl = renderer.getContext();
-  const isWebGL2 = renderer.capabilities.isWebGL2;
-  const canRenderHalfFloat = isWebGL2
-    ? Boolean(gl.getExtension('EXT_color_buffer_half_float') || gl.getExtension('EXT_color_buffer_float'))
-    : Boolean(gl.getExtension('OES_texture_half_float') && gl.getExtension('EXT_color_buffer_half_float'));
-  const canFilterHalfFloat = isWebGL2
-    ? true
-    : Boolean(gl.getExtension('OES_texture_half_float_linear'));
+export function supportsHalfFloatBloom(renderer: THREE.WebGLRenderer): boolean {
+  try {
+    const gl = renderer.getContext();
+    if (!gl) return false;
+    const isWebGL2 = renderer.capabilities.isWebGL2;
 
-  const texType: THREE.TextureDataType =
-    canRenderHalfFloat && canFilterHalfFloat ? THREE.HalfFloatType : THREE.UnsignedByteType;
+    if (isWebGL2) {
+      const gl2 = gl as WebGL2RenderingContext;
+      const extFloat = gl2.getExtension('EXT_color_buffer_float');
+      const extHalf = gl2.getExtension('EXT_color_buffer_half_float');
+      if (!extFloat && !extHalf) return false;
 
-  return new THREE.WebGLRenderTarget(
-    Math.max(1, Math.floor(width * pixelRatio)),
-    Math.max(1, Math.floor(height * pixelRatio)),
-    {
-      type: texType,
-      format: THREE.RGBAFormat,
-      minFilter: THREE.LinearFilter,
-      magFilter: THREE.LinearFilter,
-      depthBuffer: true,
-      stencilBuffer: false,
-    },
-  );
+      const tex = gl2.createTexture();
+      const fb = gl2.createFramebuffer();
+      if (!tex || !fb) return false;
+
+      const prevFb = gl2.getParameter(gl2.FRAMEBUFFER_BINDING);
+      const prevTex = gl2.getParameter(gl2.TEXTURE_BINDING_2D);
+
+      gl2.bindTexture(gl2.TEXTURE_2D, tex);
+      gl2.texParameteri(gl2.TEXTURE_2D, gl2.TEXTURE_MIN_FILTER, gl2.LINEAR);
+      gl2.texParameteri(gl2.TEXTURE_2D, gl2.TEXTURE_MAG_FILTER, gl2.LINEAR);
+      gl2.texParameteri(gl2.TEXTURE_2D, gl2.TEXTURE_WRAP_S, gl2.CLAMP_TO_EDGE);
+      gl2.texParameteri(gl2.TEXTURE_2D, gl2.TEXTURE_WRAP_T, gl2.CLAMP_TO_EDGE);
+      gl2.texImage2D(gl2.TEXTURE_2D, 0, gl2.RGBA16F, 4, 4, 0, gl2.RGBA, gl2.HALF_FLOAT, null);
+
+      gl2.bindFramebuffer(gl2.FRAMEBUFFER, fb);
+      gl2.framebufferTexture2D(gl2.FRAMEBUFFER, gl2.COLOR_ATTACHMENT0, gl2.TEXTURE_2D, tex, 0);
+      const status = gl2.checkFramebufferStatus(gl2.FRAMEBUFFER);
+
+      gl2.bindFramebuffer(gl2.FRAMEBUFFER, prevFb);
+      gl2.bindTexture(gl2.TEXTURE_2D, prevTex);
+      gl2.deleteFramebuffer(fb);
+      gl2.deleteTexture(tex);
+
+      return status === gl2.FRAMEBUFFER_COMPLETE;
+    }
+
+    // WebGL1 fallback check
+    const extHalfTex = gl.getExtension('OES_texture_half_float');
+    const extHalfLin = gl.getExtension('OES_texture_half_float_linear');
+    const extHalfBuf = gl.getExtension('EXT_color_buffer_half_float');
+    return Boolean(extHalfTex && extHalfLin && extHalfBuf);
+  } catch {
+    return false;
+  }
 }
 
 /**

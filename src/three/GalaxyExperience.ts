@@ -12,7 +12,6 @@ import {
 } from './celestialArt';
 import {
   createBandedPlanetTexture,
-  createCompatibleComposerRenderTarget,
   createHeartAuraTexture,
   createHeartSparkleTexture,
   createNebulaCloudTexture,
@@ -22,6 +21,7 @@ import {
   getMobilePerformanceProfile,
   MobilePerformanceProfile,
   scheduleAfterDraw,
+  supportsHalfFloatBloom,
 } from './webglUtils';
 
 export type CosmicZone = 'blackhole' | 'zodiac' | 'planets' | 'pegasus';
@@ -250,6 +250,7 @@ function createHeartRibbonGeometry(
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geo.setIndex(indices);
+  geo.computeVertexNormals();
   return geo;
 }
 
@@ -319,6 +320,7 @@ function createWormholeFunnelGeometry(
   geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
   geo.setIndex(indices);
+  geo.computeVertexNormals();
   return geo;
 }
 
@@ -326,7 +328,6 @@ export class GalaxyExperience {
   private container: HTMLElement;
   private renderer: THREE.WebGLRenderer;
   private composer: EffectComposer | null = null;
-  private composerRT: THREE.WebGLRenderTarget | null = null;
   private bloomPass: UnrealBloomPass | null = null;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
@@ -560,15 +561,15 @@ export class GalaxyExperience {
       this.freeExploreMode = true;
     });
 
-    // Mobile-compatible EffectComposer + UnrealBloomPass (enabled on BOTH desktop & mobile!)
-    // Explicitly selects HalfFloatType or UnsignedByteType render target (never FloatType) for Android Chrome & iOS Safari compatibility.
-    if (!this.isSoftwareGl) {
+    // Real hardware-probed HalfFloat EffectComposer + UnrealBloomPass:
+    // Enables bloom on Desktop & ALL Mobile GPUs whose HalfFloat FBO is FRAMEBUFFER_COMPLETE;
+    // safely falls back to direct full-sRGB rendering + additive Heart Aura Halo on GPUs lacking RGBA16F FBOs.
+    if (!this.isSoftwareGl && supportsHalfFloatBloom(this.renderer)) {
       try {
         const composerPr = this.profile.isMobile
           ? Math.min(1.35, this.profile.maxPixelRatio)
           : this.profile.maxPixelRatio;
-        const rt = createCompatibleComposerRenderTarget(this.renderer, w, h, composerPr);
-        const composer = new EffectComposer(this.renderer, rt);
+        const composer = new EffectComposer(this.renderer);
         composer.setPixelRatio(composerPr);
         composer.setSize(w, h);
         composer.addPass(new RenderPass(this.scene, this.camera));
@@ -580,7 +581,6 @@ export class GalaxyExperience {
         );
         composer.addPass(bloom);
         composer.addPass(new OutputPass());
-        this.composerRT = rt;
         this.composer = composer;
         this.bloomPass = bloom;
       } catch {
@@ -724,7 +724,7 @@ export class GalaxyExperience {
         }
 
         void main() {
-          vec2 uv = vec2(atan(vDir.z, vDir.x) * 0.65, vDir.y * 2.2);
+          vec2 uv = vec2(atan(vDir.z, vDir.x + 1e-5) * 0.65, vDir.y * 2.2);
           float n1 = fbm(uv * 2.2 + vec2(uTime * 0.012, -uTime * 0.008));
           float n2 = fbm(uv * 4.4 - vec2(uTime * 0.015, uTime * 0.01));
 
@@ -741,9 +741,10 @@ export class GalaxyExperience {
 
           vec3 col = mix(voidCol, deepBlue, smoothstep(0.30, 0.85, n1) * 0.55);
           col = mix(col, darkMagenta, smoothstep(0.38, 0.82, n1 * 0.7 + n2 * 0.3) * (0.35 + 0.45 * band));
-          col += neonPink * pow(smoothstep(0.48, 0.88, n2), 1.8) * band * 0.34;
+          float pinkMask = smoothstep(0.48, 0.88, n2);
+          col += neonPink * pow(max(0.0001, pinkMask), 1.8) * step(0.001, pinkMask) * band * 0.34;
           col += roseGold * goldArc * 0.30;
-          col *= uMobileBoost;
+          col = clamp(col * uMobileBoost, 0.0, 2.0);
 
           gl_FragColor = vec4(col, 1.0);
           ${this.composer ? '' : '#include <colorspace_fragment>'}
@@ -1026,7 +1027,8 @@ export class GalaxyExperience {
         varying vec3 vNormal;
         varying vec3 vViewPos;
         void main() {
-          vNormal = normalize(normalMatrix * normal);
+          vec3 nRaw = normalMatrix * normal;
+          vNormal = length(nRaw) > 0.0001 ? normalize(nRaw) : vec3(0.0, 0.0, 1.0);
           vec4 mv = modelViewMatrix * vec4(position, 1.0);
           vViewPos = -mv.xyz;
           gl_Position = projectionMatrix * mv;
@@ -1040,18 +1042,20 @@ export class GalaxyExperience {
         varying vec3 vNormal;
         varying vec3 vViewPos;
         void main() {
-          vec3 viewDir = normalize(vViewPos);
-          float ndotv = max(0.0, dot(normalize(vNormal), viewDir));
-          // Keep interior 100% pure void black (#000000); glow strictly on the razor-thin outer event horizon edge!
-          float fresnel = pow(1.0 - ndotv, 6.0);
-          float thinRim = pow(1.0 - ndotv, 12.5);
+          vec3 nDir = length(vNormal) > 0.0001 ? normalize(vNormal) : vec3(0.0, 0.0, 1.0);
+          vec3 viewDir = length(vViewPos) > 0.0001 ? normalize(vViewPos) : vec3(0.0, 0.0, 1.0);
+          float ndotv = clamp(dot(nDir, viewDir), 0.0, 1.0);
+          float edgeAmt = max(0.0001, 1.0 - ndotv);
+          // Keep interior 100% pure void black (#000000); glow strictly on the razor-thin outer event horizon edge (NaN-free!)
+          float fresnel = pow(edgeAmt, 6.0) * smoothstep(0.01, 0.08, 1.0 - ndotv);
+          float thinRim = pow(edgeAmt, 12.5) * smoothstep(0.01, 0.08, 1.0 - ndotv);
           vec3 neonPink = vec3(0.98, 0.24, 0.64);
           vec3 magenta = vec3(0.78, 0.18, 0.88);
           vec3 roseGold = vec3(1.0, 0.78, 0.74);
           vec3 rimColor = mix(neonPink, magenta, 0.35 + uHover * 0.2);
           vec3 col = (rimColor * fresnel * (0.95 + uPulse * 0.9 + uHover * 0.3 + uTransition * 0.6)
                    + roseGold * thinRim * (1.08 + uPulse * 0.8 + uTransition * 0.7)) * uMobileBoost;
-          gl_FragColor = vec4(col, 1.0);
+          gl_FragColor = vec4(clamp(col, 0.0, 3.5), 1.0);
           ${this.composer ? '' : '#include <colorspace_fragment>'}
         }
       `,
@@ -1123,7 +1127,7 @@ export class GalaxyExperience {
           float plasma = clamp((f1 * 0.58 + f2 * 0.42) * rings * 1.55, 0.0, 1.65);
 
           float innerFade = smoothstep(0.04, 0.16, normR);
-          float outerFade = pow(1.0 - normR, 1.65);
+          float outerFade = pow(max(0.0001, 1.0 - normR), 1.65) * smoothstep(1.0, 0.94, normR);
           float innerPhotonBoost = exp(-normR * 9.5) * 1.15;
           float doppler = 0.84 + 0.24 * cos(angle + 0.4);
 
@@ -1140,7 +1144,7 @@ export class GalaxyExperience {
           float energy = (plasma * 0.68 + innerPhotonBoost) * innerFade * outerFade * doppler;
           float boost = (1.0 + uPulse * 0.75 + uHover * 0.2 + uTransition * 0.55) * uMobileBoost;
 
-          gl_FragColor = vec4(col * energy * boost * 0.84, clamp(energy * boost * 0.76, 0.0, 0.84));
+          gl_FragColor = vec4(clamp(col * energy * boost * 0.84, 0.0, 3.5), clamp(energy * boost * 0.76, 0.0, 0.84));
           ${this.composer ? '' : '#include <colorspace_fragment>'}
         }
       `,
@@ -1211,7 +1215,7 @@ export class GalaxyExperience {
           p.y += 0.56;
 
           float d = sdHeart(p);
-          float ang = atan(p.y - 0.45, p.x);
+          float ang = atan(p.y - 0.45, p.x + 1e-5);
 
           // Crisp concentric neon pink & rose-gold photon contours strictly OUTSIDE the pure black heart core
           float ring1 = exp(-abs(d - 0.04) * 32.0) * 1.05;
@@ -1219,9 +1223,9 @@ export class GalaxyExperience {
           float ring3 = exp(-abs(d - 0.26) * 13.0) * 0.32;
           float outerGlow = exp(-max(0.0, d) * 4.4) * smoothstep(0.0, 0.06, d) * 0.38;
 
-          // Subtle elegant radial light rays shooting from behind the heart
-          float rayA = pow(0.5 + 0.5 * sin(ang * 6.0 - uTime * 0.8), 7.0);
-          float rayB = pow(0.5 + 0.5 * cos(ang * 10.0 + uTime * 1.1), 9.0);
+          // Subtle elegant radial light rays shooting from behind the heart (NaN-free pow clamps!)
+          float rayA = pow(max(0.0001, 0.5 + 0.5 * sin(ang * 6.0 - uTime * 0.8)), 7.0);
+          float rayB = pow(max(0.0001, 0.5 + 0.5 * cos(ang * 10.0 + uTime * 1.1)), 9.0);
           float rays = (rayA * 0.5 + rayB * 0.32) * exp(-max(0.0, d) * 2.4) * smoothstep(0.02, 0.16, d);
           float shimmer = 0.9 + 0.1 * sin(ang * 5.0 + uTime * 2.0);
 
@@ -1238,7 +1242,7 @@ export class GalaxyExperience {
           intensity *= smoothstep(1.6, 0.82, length(vUv - 0.5) * 2.0);
 
           float boost = (1.0 + uPulse * 0.85 + uHover * 0.25 + uTransition * 0.6) * uMobileBoost;
-          gl_FragColor = vec4(col * intensity * boost * 0.82, clamp(intensity * boost * 0.76, 0.0, 0.88));
+          gl_FragColor = vec4(clamp(col * intensity * boost * 0.82, 0.0, 3.5), clamp(intensity * boost * 0.76, 0.0, 0.88));
           ${this.composer ? '' : '#include <colorspace_fragment>'}
         }
       `,
@@ -1307,9 +1311,10 @@ export class GalaxyExperience {
           uniform float uAlpha;
           varying vec2 vUv;
           void main() {
-            float core = pow(sin(vUv.y * 3.14159), 1.4);
+            float core = pow(max(0.0001, sin(clamp(vUv.y, 0.001, 0.999) * 3.14159)), 1.4);
             vec3 col = mix(vec3(1.0, 0.28, 0.72), vec3(1.0, 0.88, 0.94), core);
-            gl_FragColor = vec4(col * 1.55, core * uAlpha);
+            gl_FragColor = vec4(clamp(col * 1.55, 0.0, 3.0), core * uAlpha);
+            ${this.composer ? '' : '#include <colorspace_fragment>'}
           }
         `,
         transparent: true,
@@ -1440,7 +1445,8 @@ export class GalaxyExperience {
         varying vec3 vViewPos;
         void main() {
           vUv = uv;
-          vNormal = normalize(normalMatrix * normal);
+          vec3 nRaw = normalMatrix * normal;
+          vNormal = length(nRaw) > 0.0001 ? normalize(nRaw) : vec3(0.0, 0.0, 1.0);
           vec4 mv = modelViewMatrix * vec4(position, 1.0);
           vViewPos = -mv.xyz;
           gl_Position = projectionMatrix * mv;
@@ -1458,14 +1464,16 @@ export class GalaxyExperience {
           float t = vUv.x;
           float angle = vUv.y;
 
-          // Deep twisted spacetime vortex coordinates
+          // Deep twisted spacetime vortex coordinates (100% NaN-free for mobile HalfFloat bloom!)
           float twist = angle * 6.28318 + t * 6.8 - uTime * 1.45;
-          float longFibers = pow(abs(sin(twist * 6.0)), 10.0);
-          float energyRings = pow(abs(sin(t * 32.0 - uTime * 2.8)), 7.0);
+          float longFibers = pow(max(0.0001, abs(sin(twist * 6.0))), 10.0);
+          float energyRings = pow(max(0.0001, abs(sin(t * 32.0 - uTime * 2.8))), 7.0);
           float swirlMist = 0.45 + 0.55 * sin(twist * 3.0 + t * 18.0 - uTime * 2.1);
 
-          float ndotv = abs(dot(normalize(vNormal), normalize(vViewPos)));
-          float rim = pow(1.0 - ndotv, 1.25);
+          vec3 nDir = length(vNormal) > 0.0001 ? normalize(vNormal) : vec3(0.0, 0.0, 1.0);
+          vec3 vDir = length(vViewPos) > 0.0001 ? normalize(vViewPos) : vec3(0.0, 0.0, 1.0);
+          float ndotv = clamp(abs(dot(nDir, vDir)), 0.0, 1.0);
+          float rim = pow(max(0.0001, 1.0 - ndotv), 1.25);
 
           float throatFade = smoothstep(0.10, 0.26, t);
           float mouthFade = 1.0 - smoothstep(0.65, 1.0, t);
@@ -1481,7 +1489,7 @@ export class GalaxyExperience {
           float energy = (0.22 * rim + longFibers * 0.52 + energyRings * 0.54 + swirlMist * 0.12) * envelope;
           float boost = (1.0 + uPulse * 0.65) * uMobileBoost;
 
-          gl_FragColor = vec4(col * energy * boost * 0.76, clamp(energy * boost * 0.6, 0.0, 0.68));
+          gl_FragColor = vec4(clamp(col * energy * boost * 0.76, 0.0, 3.2), clamp(energy * boost * 0.6, 0.0, 0.68));
           ${this.composer ? '' : '#include <colorspace_fragment>'}
         }
       `,
@@ -1512,11 +1520,11 @@ export class GalaxyExperience {
         void main() {
           float t = vUv.x;
           float twist = vUv.y * 6.28318 - t * 8.0 + uTime * 2.0;
-          float streams = pow(0.5 + 0.5 * sin(twist * 4.0), 4.0);
+          float streams = pow(max(0.0001, 0.5 + 0.5 * sin(twist * 4.0)), 4.0);
           float env = smoothstep(0.10, 0.26, t) * (1.0 - smoothstep(0.58, 1.0, t));
           vec3 col = mix(vec3(0.95, 0.32, 0.74), vec3(0.62, 0.30, 0.98), t);
           float e = (0.16 + streams * 0.44) * env * (1.0 + uPulse * 0.55) * uMobileBoost;
-          gl_FragColor = vec4(col * e * 0.74, clamp(e * 0.46, 0.0, 0.54));
+          gl_FragColor = vec4(clamp(col * e * 0.74, 0.0, 3.0), clamp(e * 0.46, 0.0, 0.54));
           ${this.composer ? '' : '#include <colorspace_fragment>'}
         }
       `,
@@ -1577,7 +1585,8 @@ export class GalaxyExperience {
           varying vec3 vNormal;
           varying vec3 vViewPos;
           void main() {
-            vNormal = normalize(normalMatrix * normal);
+            vec3 nRaw = normalMatrix * normal;
+            vNormal = length(nRaw) > 0.0001 ? normalize(nRaw) : vec3(0.0, 0.0, 1.0);
             vec4 mv = modelViewMatrix * vec4(position, 1.0);
             vViewPos = -mv.xyz;
             gl_Position = projectionMatrix * mv;
@@ -1590,9 +1599,12 @@ export class GalaxyExperience {
           varying vec3 vNormal;
           varying vec3 vViewPos;
           void main() {
-            float ndotv = max(0.0, dot(normalize(vNormal), normalize(vViewPos)));
-            float rim = pow(1.0 - ndotv, uPower);
+            vec3 nDir = length(vNormal) > 0.0001 ? normalize(vNormal) : vec3(0.0, 0.0, 1.0);
+            vec3 vDir = length(vViewPos) > 0.0001 ? normalize(vViewPos) : vec3(0.0, 0.0, 1.0);
+            float ndotv = clamp(dot(nDir, vDir), 0.0, 1.0);
+            float rim = pow(max(0.0001, 1.0 - ndotv), uPower) * smoothstep(0.01, 0.06, 1.0 - ndotv);
             gl_FragColor = vec4(uColor * rim * uIntensity, rim * uIntensity);
+            ${this.composer ? '' : '#include <colorspace_fragment>'}
           }
         `,
         transparent: true,
@@ -2545,7 +2557,7 @@ export class GalaxyExperience {
           gl_Position = projectionMatrix * mv;
           float dist = max(6.0, -mv.z);
           gl_PointSize = clamp(aSize * uPixelRatio * (38.0 / dist), 1.5, 16.0);
-          vGlow = 0.35 + 0.65 * pow(0.5 + 0.5 * sin(uTime * 2.1 + aPhase), 2.0);
+          vGlow = 0.35 + 0.65 * pow(max(0.0001, 0.5 + 0.5 * sin(uTime * 2.1 + aPhase)), 2.0);
         }
       `,
       fragmentShader: `
@@ -2602,11 +2614,12 @@ export class GalaxyExperience {
           void main() {
             // Bright pearl-white meteor head at vUv.x = 1.0 tapering into a delicate violet-blue tail at 0.0
             float head = smoothstep(0.75, 1.0, vUv.x);
-            float tail = pow(clamp(vUv.x, 0.0, 1.0), 2.4);
+            float tail = pow(max(0.0001, clamp(vUv.x, 0.0, 1.0)), 2.4);
             float coreY = exp(-abs(vUv.y - 0.5) * 9.5);
             vec3 col = mix(vec3(0.55, 0.48, 0.98), vec3(1.0, 0.96, 1.0), head);
             float alpha = tail * coreY * uOpacity;
-            gl_FragColor = vec4(col * (1.2 + head * 0.9), alpha);
+            gl_FragColor = vec4(clamp(col * (1.2 + head * 0.9), 0.0, 3.0), alpha);
+            ${this.composer ? '' : '#include <colorspace_fragment>'}
           }
         `,
         transparent: true,
@@ -4089,7 +4102,6 @@ export class GalaxyExperience {
     this.textures.forEach((t) => t.dispose());
     if (this.envRT) this.envRT.dispose();
     if (this.composer) this.composer.dispose();
-    if (this.composerRT) this.composerRT.dispose();
     this.renderer.dispose();
 
     if (this.renderer.domElement.parentNode === this.container) {
