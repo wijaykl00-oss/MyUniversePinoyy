@@ -1,15 +1,13 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { COUPLE_PHOTOS, TIMELINE } from '../data/assets';
-import {
-  createMoonTexture,
-  createZodiacHeartArtTexture,
-} from './celestialArt';
+import { createMoonTexture } from './celestialArt';
 import {
   createBandedPlanetTexture,
   createHeartAuraTexture,
@@ -369,11 +367,12 @@ export class GalaxyExperience {
   private wormholeCoreMat!: THREE.ShaderMaterial;
   private backdropMat!: THREE.ShaderMaterial;
 
-  // Deep-space Zodiac Area (Leo ♥ Pisces), Realistic 3D Crystal Pegasus & Real 3D Planets
+  // Deep-space Zodiac Area (Leo ♥ Pisces 3D .glb + 3D Beveled Heart), Crystal Pegasus & Real 3D Planets
   private celestialBackdropGroup = new THREE.Group();
-  private leoMesh!: THREE.Mesh;
-  private piscesMesh!: THREE.Mesh;
-  private zodiacHeartMesh!: THREE.Mesh;
+  private leoGroup = new THREE.Group();
+  private piscesGroup = new THREE.Group();
+  private zodiacHeartGroup = new THREE.Group();
+  private zodiacHeartAuraMat!: THREE.SpriteMaterial;
   private leoLogoGroup = new THREE.Group();
   private leoLogoMesh!: THREE.Mesh;
   private leoLogoMat!: THREE.ShaderMaterial;
@@ -547,14 +546,14 @@ export class GalaxyExperience {
     this.renderer.domElement.style.height = '100%';
     container.appendChild(this.renderer.domElement);
 
-    // Full 360° Free-Roam OrbitControls (pan, zoom far out, orbit around any visited planet/zodiac!)
+    // Full 360° Free-Roam OrbitControls with smooth damping & locked maxDistance so framing stays ideal!
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
-    this.controls.dampingFactor = 0.065;
+    this.controls.dampingFactor = 0.06;
     this.controls.enablePan = true;
     this.controls.screenSpacePanning = true;
-    this.controls.minDistance = 5;
-    this.controls.maxDistance = 180;
+    this.controls.minDistance = 8;
+    this.controls.maxDistance = w < h ? 58 : 48;
     this.controls.target.set(0, 0, 0);
     this.controls.addEventListener('start', () => {
       this.isFlyingToTarget = false;
@@ -597,10 +596,12 @@ export class GalaxyExperience {
       pmrem.dispose();
     }
 
-    // Balanced romantic ambient cosmic lighting (original mood, clear photos)
-    const hemi = new THREE.HemisphereLight(0xdccaff, 0x12092a, this.profile.isMobile ? 1.55 : 1.25);
+    // Balanced romantic ambient + directional + point cosmic lighting (illuminates 3D .glb Leo & Pisces vividly!)
+    const ambient = new THREE.AmbientLight(0xeadcff, this.profile.isMobile ? 0.95 : 0.8);
+    this.scene.add(ambient);
+    const hemi = new THREE.HemisphereLight(0xdccaff, 0x1a0e3a, this.profile.isMobile ? 1.55 : 1.3);
     this.scene.add(hemi);
-    const key = new THREE.DirectionalLight(0xffeaf8, this.profile.isMobile ? 1.6 : 1.35);
+    const key = new THREE.DirectionalLight(0xffeaf8, this.profile.isMobile ? 1.6 : 1.4);
     key.position.set(16, 22, 18);
     this.scene.add(key);
     const coreLight = new THREE.PointLight(0xff66c4, this.profile.isMobile ? 4.0 : 3.4, 56, 1.4);
@@ -617,7 +618,7 @@ export class GalaxyExperience {
     this.buildNebulaClouds();
     this.buildBlackHole(heartTex, heartAuraTex);
     this.buildWormholeBridge();
-    this.buildZodiacAndCelestialBackdrop(glowTex);
+    this.buildZodiacAndCelestialBackdrop(glowTex, heartAuraTex);
     this.buildInwardAccretionStream(glowTex);
     this.buildCouplePhotoOrbit();
     this.buildCosmicFireflies(glowTex);
@@ -1552,7 +1553,7 @@ export class GalaxyExperience {
    * High-Detail Flying 3D Pegasus with articulated feathered wings,
    * and Real 3D Visitable Planets (Ringed Saturn, Gas Planet, Cratered Moon).
    */
-  private buildZodiacAndCelestialBackdrop(glowTex: THREE.CanvasTexture): void {
+  private buildZodiacAndCelestialBackdrop(glowTex: THREE.CanvasTexture, heartAuraTex: THREE.CanvasTexture): void {
     const proxyMat = new THREE.MeshBasicMaterial({ visible: false });
     this.materials.push(proxyMat);
 
@@ -1810,40 +1811,128 @@ export class GalaxyExperience {
       return mat;
     };
 
-    const heartTex = createZodiacHeartArtTexture(this.profile.isMobile ? 384 : 512);
-    this.textures.push(heartTex);
-    const heartArtMat = new THREE.MeshBasicMaterial({
-      map: heartTex,
+    // Dedicated Zodiac Sanctuary 3D Lights (Warm Gold for Leo, Cool Sky-Cyan for Pisces, Neon Pink for Heart)
+    const leoKeyLight = new THREE.PointLight(0xffcb6b, 56, 48, 1.35);
+    leoKeyLight.position.set(-14.5, 5.5, 13.5);
+    const piscesKeyLight = new THREE.PointLight(0x4fd1ff, 56, 48, 1.35);
+    piscesKeyLight.position.set(14.5, 5.5, 13.5);
+    const heartKeyLight = new THREE.PointLight(0xff6ec7, 42, 42, 1.35);
+    heartKeyLight.position.set(0, 3.0, 11.5);
+    const zodiacDirLight = new THREE.DirectionalLight(0xfff6ff, 1.3);
+    zodiacDirLight.position.set(0, 22, 26);
+    zodiacDirLight.target.position.set(0, 0, 0);
+    zodiacGroup.add(leoKeyLight, piscesKeyLight, heartKeyLight, zodiacDirLight, zodiacDirLight.target);
+
+    // Load Real 3D .glb Models for Leo (public/leo.glb) & Pisces (public/pisces.glb) with Box3 Auto-Scale & Centering
+    const gltfLoader = new GLTFLoader();
+    const loadZodiacGlb = (
+      url: string,
+      targetGroup: THREE.Group,
+      targetSize: number,
+      baseRotY: number,
+      subtleEmissiveHex: number,
+    ) => {
+      gltfLoader.load(
+        url,
+        (gltf) => {
+          if (this.disposed) return;
+          const root = gltf.scene;
+          root.traverse((obj) => {
+            if (obj instanceof THREE.Mesh) {
+              if (obj.geometry) this.geometries.push(obj.geometry);
+              const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+              for (const m of mats) {
+                if (!m) continue;
+                this.materials.push(m);
+                if (m instanceof THREE.MeshStandardMaterial || m instanceof THREE.MeshPhysicalMaterial) {
+                  if (m.map) {
+                    m.map.colorSpace = THREE.SRGBColorSpace;
+                    m.map.anisotropy = maxAniso;
+                    this.textures.push(m.map);
+                  }
+                  if (m.emissiveMap) {
+                    m.emissiveMap.colorSpace = THREE.SRGBColorSpace;
+                    this.textures.push(m.emissiveMap);
+                  }
+                  // Preserve original .glb colors while preventing dark/black metallic surfaces in space
+                  m.metalness = Math.min(m.metalness, 0.35);
+                  m.roughness = Math.max(m.roughness, 0.4);
+                  if (m.emissive && m.emissive.getHex() === 0x000000) {
+                    m.emissive.setHex(subtleEmissiveHex);
+                    m.emissiveIntensity = 0.16;
+                  }
+                  m.envMapIntensity = 1.15;
+                  m.needsUpdate = true;
+                }
+              }
+            }
+          });
+
+          // Normalize bounding box (Box3) so model is perfectly centered and proportional to Heart, Planets & Pegasus
+          root.updateMatrixWorld(true);
+          const box = new THREE.Box3().setFromObject(root);
+          const size = new THREE.Vector3();
+          const center = new THREE.Vector3();
+          box.getSize(size);
+          box.getCenter(center);
+          const maxDim = Math.max(size.x, size.y, size.z) || 1;
+          const normScale = targetSize / maxDim;
+
+          const pivot = new THREE.Group();
+          root.position.sub(center);
+          pivot.add(root);
+          pivot.scale.setScalar(normScale);
+          pivot.rotation.y = baseRotY;
+          targetGroup.add(pivot);
+        },
+        undefined,
+        (err) => {
+          console.warn(`Failed to load 3D model ${url}:`, err);
+        },
+      );
+    };
+
+    // Real 3D Lion (Leo) on left of central neon heart
+    this.leoGroup.position.set(-17.5, -0.5, 2.2);
+    loadZodiacGlb('/leo.glb', this.leoGroup, 17.5, 0.32, 0x3b2610);
+    addSoftHaloBehind(zodiacGroup, [-17.5, -0.5, -1.8], 24, 0xfbbf24, 0.22);
+
+    // Volumetric 3D Beveled Pink Neon Heart (ExtrudeGeometry + soft bevel + pink Fresnel glow + radial halo)
+    const zodiacHeartGeo = create3DHeartGeometry(0.24, this.profile.isMobile ? 22 : 34);
+    this.geometries.push(zodiacHeartGeo);
+    const zodiacHeartMat = new THREE.MeshStandardMaterial({
+      color: 0xff72cc,
+      emissive: 0xff2ea6,
+      emissiveIntensity: this.profile.isMobile ? 1.35 : 1.18,
+      roughness: 0.2,
+      metalness: 0.22,
+    });
+    this.materials.push(zodiacHeartMat);
+    const zodiacHeartSolid = new THREE.Mesh(zodiacHeartGeo, zodiacHeartMat);
+    const zodiacHeartRimMat = createAtmoGlowMat(0xff9ce0, 2.2, this.profile.isMobile ? 1.15 : 0.95);
+    const zodiacHeartRim = new THREE.Mesh(zodiacHeartGeo, zodiacHeartRimMat);
+    zodiacHeartRim.scale.setScalar(1.08);
+    this.zodiacHeartAuraMat = new THREE.SpriteMaterial({
+      map: heartAuraTex,
+      color: 0xff62c4,
       transparent: true,
-      opacity: 0.94,
+      opacity: this.profile.isMobile ? 0.62 : 0.48,
       depthWrite: false,
-      side: THREE.DoubleSide,
       blending: THREE.AdditiveBlending,
     });
-    this.materials.push(heartArtMat);
+    this.materials.push(this.zodiacHeartAuraMat);
+    const zodiacHeartAura = new THREE.Sprite(this.zodiacHeartAuraMat);
+    zodiacHeartAura.position.set(0, 0, -2.2);
+    zodiacHeartAura.scale.setScalar(18.5);
+    this.zodiacHeartGroup.add(zodiacHeartAura, zodiacHeartSolid, zodiacHeartRim);
+    this.zodiacHeartGroup.position.set(0, 1.2, 0);
 
-    // Realistic 3D Gold-Violet Lion (Leo) on left
-    const leoMat = createCelestialCreatureMat('/assets/celestial/leo.jpg', 0xc084fc, false);
-    this.leoMesh = new THREE.Mesh(artPlaneGeo, leoMat);
-    this.leoMesh.position.set(-17.5, -0.5, 2.2);
-    this.leoMesh.scale.set(22, 22, 1);
-    this.leoMesh.rotation.y = 0.14;
-    addSoftHaloBehind(zodiacGroup, [-17.5, -0.5, 1.2], 24, 0x9b5de5, 0.24);
+    // Real 3D Twin Fish (Pisces) on right of central neon heart
+    this.piscesGroup.position.set(17.5, -0.5, 2.2);
+    loadZodiacGlb('/pisces.glb', this.piscesGroup, 16.5, -0.32, 0x0f2c4a);
+    addSoftHaloBehind(zodiacGroup, [17.5, -0.5, -1.8], 24, 0x38bdf8, 0.22);
 
-    // Glowing Pink-Rose Cosmic Heart at center
-    this.zodiacHeartMesh = new THREE.Mesh(artPlaneGeo, heartArtMat);
-    this.zodiacHeartMesh.position.set(0, 1.2, 0);
-    this.zodiacHeartMesh.scale.set(16, 16, 1);
-
-    // Realistic 3D Bioluminescent Twin Fish (Pisces) on right
-    const piscesMat = createCelestialCreatureMat('/assets/celestial/pisces.jpg', 0x8b5cf6, false);
-    this.piscesMesh = new THREE.Mesh(artPlaneGeo, piscesMat);
-    this.piscesMesh.position.set(17.5, -0.5, 2.2);
-    this.piscesMesh.scale.set(22, 22, 1);
-    this.piscesMesh.rotation.y = -0.14;
-    addSoftHaloBehind(zodiacGroup, [17.5, -0.5, 1.2], 24, 0x7c5cff, 0.24);
-
-    // 3D Crystal Leo Logo (♌ gold-violet) positioned cleanly beneath the 3D Lion
+    // 3D Crystal Leo Logo (♌ gold-violet) positioned cleanly beneath the 3D Lion (smooth billboarding!)
     this.leoLogoMat = createZodiacLogoMat('/assets/celestial/leo-logo.jpg', 0xfbbf24);
     this.leoLogoMesh = new THREE.Mesh(artPlaneGeo, this.leoLogoMat);
     this.leoLogoMesh.userData = { zodiacLogo: 'leo' };
@@ -1851,18 +1940,16 @@ export class GalaxyExperience {
     this.leoLogoGroup.add(this.leoLogoMesh);
     this.leoLogoHaloMat = addSoftHaloBehind(this.leoLogoGroup, [0, 0, -0.18], 1.55, 0xfbbf24, 0.36);
     this.leoLogoGroup.position.set(-17.5, -10.8, 3.2);
-    this.leoLogoGroup.rotation.y = 0.14;
     this.leoLogoGroup.scale.setScalar(4.85);
 
-    // 3D Crystal Pisces Logo (♓ sky-blue-violet) nestled right inside the twin circling Pisces fish
+    // 3D Crystal Pisces Logo (♓ sky-blue-violet) positioned cleanly beneath the 3D Pisces (smooth billboarding!)
     this.piscesLogoMat = createZodiacLogoMat('/assets/celestial/pisces-logo.jpg', 0x38bdf8);
     this.piscesLogoMesh = new THREE.Mesh(artPlaneGeo, this.piscesLogoMat);
     this.piscesLogoMesh.userData = { zodiacLogo: 'pisces' };
     this.piscesLogoMesh.renderOrder = 3;
     this.piscesLogoGroup.add(this.piscesLogoMesh);
     this.piscesLogoHaloMat = addSoftHaloBehind(this.piscesLogoGroup, [0, 0, -0.18], 1.55, 0x38bdf8, 0.36);
-    this.piscesLogoGroup.position.set(17.5, -0.6, 3.2);
-    this.piscesLogoGroup.rotation.y = -0.14;
+    this.piscesLogoGroup.position.set(17.5, -10.8, 3.2);
     this.piscesLogoGroup.scale.setScalar(4.85);
 
     this.zodiacLogoHoverTargets = [this.leoLogoMesh, this.piscesLogoMesh];
@@ -1897,9 +1984,9 @@ export class GalaxyExperience {
     this.materials.push(streamMat);
 
     zodiacGroup.add(
-      this.leoMesh,
-      this.zodiacHeartMesh,
-      this.piscesMesh,
+      this.leoGroup,
+      this.zodiacHeartGroup,
+      this.piscesGroup,
       this.leoLogoGroup,
       this.piscesLogoGroup,
       new THREE.Points(streamGeo, streamMat),
@@ -2184,15 +2271,15 @@ export class GalaxyExperience {
     const unitBox = new THREE.BoxGeometry(1, 1, 1);
     this.geometries.push(unitPlane, unitBox);
 
-    // Elegant slim pearl-white & soft-violet glowing frame
-    const frameMat = new THREE.MeshStandardMaterial({
-      color: 0xf4efff,
-      emissive: 0x6f4ac7,
-      emissiveIntensity: 0.42,
-      metalness: 0.72,
-      roughness: 0.28,
+    // Sleek dark cosmic 3D card body material (thin BoxGeometry edges + dark cosmic obsidian-violet back face)
+    const cardBodyMat = new THREE.MeshStandardMaterial({
+      color: 0x0b071e,
+      emissive: 0x26124d,
+      emissiveIntensity: 0.38,
+      metalness: 0.45,
+      roughness: 0.36,
     });
-    this.materials.push(frameMat);
+    this.materials.push(cardBodyMat);
 
     // 1. Glowing pink-magenta elliptical 3D orbit rings (lightweight closed TubeGeometry scaled by DPR so
     //    orbit lines stay visibly bright & crisp on 2x/3x Retina mobile screens instead of 1px WebGL lines!)
@@ -2321,24 +2408,24 @@ export class GalaxyExperience {
       this.materials.push(photoMat);
 
       const photoMesh = new THREE.Mesh(unitPlane, photoMat);
-      photoMesh.position.z = 0.028;
+      photoMesh.position.z = 0.048;
       photoMesh.renderOrder = 6;
       photoMesh.userData.photoIndex = index;
       group.add(photoMesh);
 
-      const backMesh = new THREE.Mesh(unitPlane, photoMat);
-      backMesh.position.z = -0.028;
-      backMesh.rotation.y = Math.PI;
-      backMesh.renderOrder = 6;
+      // Thin 3D BoxGeometry card body with dark cosmic sides & dark cosmic back face!
+      const backMesh = new THREE.Mesh(unitBox, cardBodyMat);
+      backMesh.position.z = 0;
+      backMesh.renderOrder = 5;
       backMesh.userData.photoIndex = index;
       group.add(backMesh);
 
       this.clickablePhotos.push(photoMesh, backMesh);
 
-      // Hide rectangular box frame bars since rounded luminous border is rendered crisply in shader
+      // Hide legacy frame bars since card thickness & back are now a single crisp 3D BoxGeometry slab
       const frameBars: THREE.Mesh[] = [];
       for (let b = 0; b < 4; b++) {
-        const bar = new THREE.Mesh(unitBox, frameMat);
+        const bar = new THREE.Mesh(unitBox, cardBodyMat);
         bar.visible = false;
         group.add(bar);
         frameBars.push(bar);
@@ -2385,7 +2472,7 @@ export class GalaxyExperience {
       });
       this.materials.push(haloMat);
       const haloMesh = new THREE.Mesh(unitPlane, haloMat);
-      haloMesh.position.z = -0.045;
+      haloMesh.position.z = -0.06;
       group.add(haloMesh);
 
       const item: OrbitPhotoItem = {
@@ -2788,7 +2875,8 @@ export class GalaxyExperience {
     }
 
     item.photoMesh.scale.set(w, h, 1);
-    item.backMesh.scale.set(w, h, 1);
+    // Thin 3D BoxGeometry card slab slightly inset to match rounded corners while showing crisp 3D depth & dark cosmic back
+    item.backMesh.scale.set(w * 0.97, h * 0.97, 0.09);
     item.haloMesh.scale.set(w * 1.38, h * 1.38, 1);
 
     // Slim, refined border thickness
@@ -3232,6 +3320,7 @@ export class GalaxyExperience {
     this.camera.aspect = w / h;
     this.camera.fov = w < h ? 55 : 45;
     this.camera.updateProjectionMatrix();
+    this.controls.maxDistance = w < h ? 58 : 48;
     const renderPr = this.isSoftwareGl ? 1 : this.profile.maxPixelRatio * this.adaptiveDprScale;
     this.renderer.setSize(w, h);
     this.renderer.setPixelRatio(renderPr);
@@ -3405,12 +3494,13 @@ export class GalaxyExperience {
     this.wormholeGroup.rotation.y = camAzim;
     this.backdropMat.uniforms.uTime.value = this.simTime;
 
-    // Animate Realistic 3D Crystal Pegasus (subtle 3D wing flutter + graceful glide + shimmering trail)
+    // Animate Crystal Pegasus (smooth camera-facing billboarding + wing flutter + graceful glide + shimmering trail)
     this.pegasusMat.uniforms.uTime.value = this.simTime;
     const pegX = -28 + Math.sin(this.simTime * 0.22) * 3.8;
     const pegY = 22 + Math.cos(this.simTime * 0.52) * 1.3;
     this.pegasusGroup.position.set(pegX, pegY, -32);
-    this.pegasusGroup.rotation.z = Math.cos(this.simTime * 0.52) * 0.055;
+    this.pegasusGroup.lookAt(this.camera.position);
+    this.pegasusGroup.rotateZ(Math.cos(this.simTime * 0.52) * 0.055);
     const trailN = this.pegasusTrailPositions.length / 3;
     for (let i = 0; i < trailN; i++) {
       const frac = i / trailN;
@@ -3421,16 +3511,22 @@ export class GalaxyExperience {
     }
     (this.pegasusTrailPoints.geometry.attributes.position as THREE.BufferAttribute).needsUpdate = true;
 
-    // Micro zero-gravity floating on Realistic 3D Leo, Pisces & Zodiac Heart
-    this.leoMesh.position.y = -0.5 + Math.sin(this.simTime * 0.85) * 0.55;
-    this.leoMesh.rotation.z = Math.sin(this.simTime * 0.55) * 0.025;
-    this.piscesMesh.position.y = -0.5 + Math.cos(this.simTime * 0.78 + 1.1) * 0.55;
-    this.piscesMesh.rotation.z = Math.sin(this.simTime * 0.48 + 0.7) * 0.04;
-    this.zodiacHeartMesh.position.y = 1.2 + Math.sin(this.simTime * 1.05 + 0.4) * 0.45;
-    const hScale = 16 * (1 + Math.sin(this.simTime * 1.4) * 0.028);
-    this.zodiacHeartMesh.scale.set(hScale, hScale, 1);
+    // Living 3D Animation on Real .glb Leo, .glb Pisces & Volumetric 3D Beveled Zodiac Heart
+    this.leoGroup.position.y = -0.5 + Math.sin(this.simTime * 0.85) * 0.65;
+    this.leoGroup.rotation.y = Math.sin(this.simTime * 0.42) * 0.36 + this.smoothPointerX * 0.28;
+    this.leoGroup.rotation.z = Math.sin(this.simTime * 0.55) * 0.03;
 
-    // 3D Crystal Zodiac Logos (Leo ♌ & Pisces ♓): phase-offset floating, subtle pulse & smooth ~400ms hover scale(1.1)
+    this.piscesGroup.position.y = -0.5 + Math.cos(this.simTime * 0.78 + 1.1) * 0.65;
+    this.piscesGroup.rotation.y = this.simTime * 0.24 + this.smoothPointerX * 0.22;
+    this.piscesGroup.rotation.z = Math.sin(this.simTime * 0.48 + 0.7) * 0.04;
+
+    this.zodiacHeartGroup.position.y = 1.2 + Math.sin(this.simTime * 1.05 + 0.4) * 0.5;
+    this.zodiacHeartGroup.rotation.y = Math.sin(this.simTime * 0.55) * 0.42 + this.smoothPointerX * 0.25;
+    const hScale = 1 + Math.sin(this.simTime * 1.45) * 0.04;
+    this.zodiacHeartGroup.scale.setScalar(hScale);
+    this.zodiacHeartAuraMat.opacity = (this.profile.isMobile ? 0.6 : 0.46) + Math.sin(this.simTime * 1.45) * 0.1;
+
+    // 3D Crystal Zodiac Logos (Leo ♌ & Pisces ♓): smooth billboarding toward camera + floating + pulse + 400ms hover scale(1.1)
     const logoBaseScale = isPortrait ? 4.35 : 4.85;
     this.leoLogoHover = THREE.MathUtils.damp(
       this.leoLogoHover,
@@ -3447,15 +3543,17 @@ export class GalaxyExperience {
 
     const leoPulse = 0.5 + 0.5 * Math.sin(this.simTime * 1.9 + 0.3);
     this.leoLogoGroup.position.y = -10.8 + Math.sin(this.simTime * 0.85 - 0.85) * 0.36;
-    this.leoLogoGroup.rotation.z = Math.sin(this.simTime * 0.55 - 0.7) * 0.032;
+    this.leoLogoGroup.lookAt(this.camera.position);
+    this.leoLogoGroup.rotateZ(Math.sin(this.simTime * 0.55 - 0.7) * 0.032);
     this.leoLogoGroup.scale.setScalar(logoBaseScale * (1.0 + this.leoLogoHover * 0.1 + leoPulse * 0.018));
     this.leoLogoMat.uniforms.uPulse.value = leoPulse;
     this.leoLogoMat.uniforms.uHover.value = this.leoLogoHover;
     this.leoLogoHaloMat.opacity = 0.34 + leoPulse * 0.16 + this.leoLogoHover * 0.18;
 
     const piscesPulse = 0.5 + 0.5 * Math.sin(this.simTime * 1.9 + 2.1);
-    this.piscesLogoGroup.position.y = -0.6 + Math.cos(this.simTime * 0.78 + 0.2) * 0.36;
-    this.piscesLogoGroup.rotation.z = Math.sin(this.simTime * 0.48 + 1.55) * 0.035;
+    this.piscesLogoGroup.position.y = -10.8 + Math.cos(this.simTime * 0.78 + 0.2) * 0.36;
+    this.piscesLogoGroup.lookAt(this.camera.position);
+    this.piscesLogoGroup.rotateZ(Math.sin(this.simTime * 0.48 + 1.55) * 0.035);
     this.piscesLogoGroup.scale.setScalar(logoBaseScale * (1.0 + this.piscesLogoHover * 0.1 + piscesPulse * 0.018));
     this.piscesLogoMat.uniforms.uPulse.value = piscesPulse;
     this.piscesLogoMat.uniforms.uHover.value = this.piscesLogoHover;
