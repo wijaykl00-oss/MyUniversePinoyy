@@ -553,7 +553,8 @@ export class GalaxyExperience {
     this.controls.enablePan = true;
     this.controls.screenSpacePanning = true;
     this.controls.minDistance = 8;
-    this.controls.maxDistance = w < h ? 58 : 48;
+    this.controls.maxDistance = w < h ? 115 : 95;
+    this.controls.zoomSpeed = 1.15;
     this.controls.target.set(0, 0, 0);
     this.controls.addEventListener('start', () => {
       this.isFlyingToTarget = false;
@@ -3310,7 +3311,7 @@ export class GalaxyExperience {
     if (!state.isEntered || state.isModalOpen) return;
     e.preventDefault();
     const zoomStep = 1 + Math.sign(e.deltaY) * Math.min(0.18, Math.abs(e.deltaY) * 0.0012);
-    this.userZoomTarget = THREE.MathUtils.clamp(this.userZoomTarget * zoomStep, 0.25, 2.2);
+    this.userZoomTarget = THREE.MathUtils.clamp(this.userZoomTarget * zoomStep, 0.25, 3.6);
   }
 
   private handleResize(): void {
@@ -3320,7 +3321,7 @@ export class GalaxyExperience {
     this.camera.aspect = w / h;
     this.camera.fov = w < h ? 55 : 45;
     this.camera.updateProjectionMatrix();
-    this.controls.maxDistance = w < h ? 58 : 48;
+    this.controls.maxDistance = w < h ? 115 : 95;
     const renderPr = this.isSoftwareGl ? 1 : this.profile.maxPixelRatio * this.adaptiveDprScale;
     this.renderer.setSize(w, h);
     this.renderer.setPixelRatio(renderPr);
